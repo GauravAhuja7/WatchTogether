@@ -1,0 +1,18 @@
+name = "watchtogether-signaling"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[[durable_objects.bindings]]
+name = "WATCH_ROOMS"
+class_name = "WatchRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WatchRoomDO"]
+
+# Optional secrets (set via `wrangler secret put <NAME>` — never commit real values):
+#   TURN_KEY_ID           Cloudflare Realtime TURN Key ID (1,000 GB/month free tier)
+#   TURN_KEY_API_TOKEN    Cloudflare Realtime TURN API Token
+#   CUSTOM_TURN_URLS      Optional comma-separated TURN URLs (e.g. Metered Open Relay fallback)
+#   CUSTOM_TURN_USERNAME  Optional TURN username
+#   CUSTOM_TURN_CRED      Optional TURN credential

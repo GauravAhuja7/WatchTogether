@@ -1,0 +1,108 @@
+{
+  "manifest_version": 3,
+  "name": "WatchTogether — 2-Person Watch Party",
+  "version": "1.1.0",
+  "description": "Synchronized 2-person watch party on any website with WebRTC voice/video, auto-ducking audio, ad-pause sync, chat, and cinema/fullscreen modes.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "action": {
+    "default_title": "Toggle WatchTogether",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "permissions": [
+    "sidePanel",
+    "tabs",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "sidepanel/sidepanel.html",
+        "sidepanel/sidepanel.css",
+        "sidepanel/sidepanel.js",
+        "sidepanel/sync-engine.js",
+        "sidepanel/audio-ducking.js",
+        "sidepanel/webrtc.js",
+        "sidepanel/pip-window.js",
+        "sidepanel/pip-card.html",
+        "sidepanel/pip-card.js",
+        "sidepanel/permissions.html",
+        "sidepanel/permissions.js",
+        "shared/config.js"
+      ],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": true,
+      "run_at": "document_idle",
+      "js": ["content/video-hook.js"]
+    },
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": false,
+      "run_at": "document_idle",
+      "js": ["content/launcher.js"]
+    },
+    {
+      "matches": ["*://*.netflix.com/*"],
+      "all_frames": false,
+      "world": "MAIN",
+      "run_at": "document_idle",
+      "js": ["content/adapters/netflix-main.js"]
+    },
+    {
+      "matches": ["*://*.youtube.com/*"],
+      "all_frames": false,
+      "world": "MAIN",
+      "run_at": "document_idle",
+      "js": ["content/adapters/youtube-main.js"]
+    },
+    {
+      "matches": ["<all_urls>"],
+      "all_frames": false,
+      "run_at": "document_idle",
+      "js": ["join-bridge/join-detector.js"]
+    }
+  ],
+  "commands": {
+    "open-side-panel": {
+      "suggested_key": {
+        "default": "Alt+Shift+W"
+      },
+      "description": "Toggle WatchTogether sidebar"
+    },
+    "force-sync": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Force sync video playback now"
+    },
+    "toggle-mic": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Mute or unmute microphone"
+    }
+  }
+}

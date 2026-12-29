@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="watchtogether-invite" content="1" />
+    <title>Join Watch Party — WatchTogether</title>
+    <style>
+      :root {
+        color-scheme: dark light;
+        --bg: light-dark(#f4f5f8, #121317);
+        --card: light-dark(#ffffff, #1c1e24);
+        --border: light-dark(#dde1e9, #2f333d);
+        --text: light-dark(#151821, #f3f4f6);
+        --muted: light-dark(#5f6778, #9ca3af);
+        --accent: #ef4444;
+        --accent-hover: #dc2626;
+        --ok: #10b981;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      .card {
+        width: min(440px, 100%);
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.35);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        font-size: 18px;
+        margin-bottom: 18px;
+      }
+      .brand-dot {
+        width: 32px;
+        height: 32px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #f43f5e, #ef4444);
+        display: grid;
+        place-items: center;
+        color: #fff;
+        font-size: 14px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 22px;
+        line-height: 1.25;
+      }
+      p {
+        margin: 0 0 18px;
+        color: var(--muted);
+        font-size: 14px;
+        line-height: 1.5;
+      }
+      .room-box {
+        background: light-dark(#f1f3f7, #13151a);
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin-bottom: 16px;
+      }
+      .room-label {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin-bottom: 4px;
+      }
+      .room-name {
+        font-size: 15px;
+        font-weight: 600;
+        word-break: break-word;
+      }
+      .btn {
+        width: 100%;
+        border: 0;
+        border-radius: 10px;
+        padding: 12px 16px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.15s ease, transform 0.08s ease;
+      }
+      .btn:active { transform: translateY(1px); }
+      .btn-primary {
+        background: var(--accent);
+        color: #fff;
+        margin-bottom: 10px;
+      }
+      .btn-primary:hover { background: var(--accent-hover); }
+      .btn-secondary {
+        background: light-dark(#eceef3, #272a33);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+      .status {
+        margin-top: 14px;
+        font-size: 13px;
+        color: var(--muted);
+        text-align: center;
+      }
+      .status.ok { color: var(--ok); }
+      .code-row {
+        margin-top: 16px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+        font-size: 12px;
+        color: var(--muted);
+      }
+      code {
+        display: block;
+        margin-top: 6px;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: light-dark(#eceef3, #13151a);
+        color: var(--text);
+        word-break: break-all;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+    </style>
+  </head>
+  <body data-watchtogether-invite="1">
+    <main class="card">
+      <div class="brand">
+        <span class="brand-dot" aria-hidden="true">▶</span>
+        <span>WatchTogether</span>
+      </div>
+      <h1 id="heading">You're invited to a Watch Party</h1>
+      <p id="subtitle">Click below to open the WatchTogether side panel and join instantly.</p>
+
+      <div class="room-box">
+        <div class="room-label">Room</div>
+        <div class="room-name" id="room-name">Loading invite…</div>
+      </div>
+
+      <button type="button" class="btn btn-primary" id="wwm-join-btn">
+        Open WatchTogether &amp; Join
+      </button>
+      <button type="button" class="btn btn-secondary" id="copy-code-btn">
+        Copy Invite Code
+      </button>
+
+      <div class="status" id="status"></div>
+
+      <div class="code-row">
+        Or paste this code into <strong>Join by Code</strong> inside the WatchTogether extension:
+        <code id="invite-code">—</code>
+      </div>
+    </main>
+
+    <script>
+      (function () {
+        const params = new URLSearchParams(window.location.search);
+        const room = params.get("room") || "";
+        const name = params.get("name") || "Watch Party";
+        const secret = window.location.hash ? window.location.hash.slice(1) : "";
+        const code = room && secret ? `${room}:${secret}` : "";
+
+        const roomNameEl = document.getElementById("room-name");
+        const codeEl = document.getElementById("invite-code");
+        const statusEl = document.getElementById("status");
+        const joinBtn = document.getElementById("wwm-join-btn");
+        const copyBtn = document.getElementById("copy-code-btn");
+
+        if (!room || !secret) {
+          roomNameEl.textContent = "Invalid or incomplete invite link";
+          joinBtn.disabled = true;
+          copyBtn.disabled = true;
+          statusEl.textContent = "Ask your friend to copy the full room link again.";
+          return;
+        }
+
+        roomNameEl.textContent = name;
+        codeEl.textContent = code;
+        document.body.dataset.wwmRoom = room;
+        document.body.dataset.wwmSecret = secret;
+        document.body.dataset.wwmName = name;
+
+        joinBtn.addEventListener("click", () => {
+          window.dispatchEvent(
+            new CustomEvent("watchtogether:join", {
+              detail: { roomId: room, secret, roomName: name },
+            })
+          );
+          setTimeout(() => {
+            if (document.body.dataset.wwmHandled !== "1") {
+              statusEl.textContent =
+                "Extension didn't respond. Make sure WatchTogether is loaded in Chrome, or copy the invite code above.";
+            } else {
+              statusEl.textContent = "Opening WatchTogether side panel…";
+              statusEl.className = "status ok";
+            }
+          }, 350);
+        });
+
+        copyBtn.addEventListener("click", async () => {
+          try {
+            await navigator.clipboard.writeText(code);
+            statusEl.textContent = "Invite code copied!";
+            statusEl.className = "status ok";
+          } catch {
+            statusEl.textContent = "Select and copy the code manually below.";
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>
