@@ -28,7 +28,23 @@ chrome.action.onClicked.addListener(async (tab) => {
 
 const LIVE_SIGNALING_URL = "https://watchtogether-signaling.watchtogether-signaling-worker.workers.dev";
 
+function disableGlobalNativeSidePanel() {
+  chrome.sidePanel.setOptions({ enabled: false }).catch(() => {});
+  chrome.tabs.query({}).then((tabs) => {
+    for (const t of tabs) {
+      if (t.id != null) {
+        chrome.sidePanel.setOptions({ tabId: t.id, enabled: false }).catch(() => {});
+      }
+    }
+  }).catch(() => {});
+}
+
+chrome.runtime.onStartup.addListener(() => {
+  disableGlobalNativeSidePanel();
+});
+
 chrome.runtime.onInstalled.addListener(async (details) => {
+  disableGlobalNativeSidePanel();
   if (details.reason === "install" || details.reason === "update") {
     // Purge legacy window-scoped session keys if upgrading from an older build
     await chrome.storage.session
