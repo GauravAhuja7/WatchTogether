@@ -126,6 +126,7 @@ let clockSyncTimer = null;
 let driftEvalTimer = null;
 let localPeerId = randomToken(16);
 let myWindowId = null;
+let myTabId = null;
 let pendingIncomingUrl = "";
 let lastBroadcastNavUrl = "";
 let preAdSnapshot = { time: 0, wasPaused: false };
@@ -425,6 +426,7 @@ async function sendToVideo(cmd) {
     .sendMessage({
       type: "SP_SEND_TO_VIDEO",
       windowId: myWindowId,
+      tabId: myTabId,
       payload: { type: "WWM_SYNC_CMD", cmd },
     })
     .catch(() => null);
@@ -435,6 +437,7 @@ async function toastOnTab(text, actionLabel = "", actionUrl = "") {
     .sendMessage({
       type: "SP_SEND_TO_TOP_FRAME",
       windowId: myWindowId,
+      tabId: myTabId,
       payload: { type: "WWM_SHOW_TOAST", text, actionLabel, actionUrl },
     })
     .catch(() => {});
@@ -445,6 +448,7 @@ async function emojiOnTab(emoji) {
     .sendMessage({
       type: "SP_SEND_TO_TOP_FRAME",
       windowId: myWindowId,
+      tabId: myTabId,
       payload: { type: "WWM_SHOW_EMOJI", emoji },
     })
     .catch(() => {});
@@ -514,12 +518,13 @@ function parseJoinInput(raw) {
 
 async function attachActiveTab() {
   const res = await chrome.runtime
-    .sendMessage({ type: "SP_ATTACH_TAB", windowId: myWindowId })
+    .sendMessage({ type: "SP_ATTACH_TAB", windowId: myWindowId, tabId: myTabId })
     .catch(() => null);
   if (!res?.ok) {
     els.btnAttachTab.classList.remove("hidden");
     return null;
   }
+  if (myTabId == null && res.tabId != null) myTabId = res.tabId;
   activeTabInfo = {
     tabId: res.tabId,
     url: res.tabUrl || "",
@@ -545,6 +550,7 @@ async function enterRoom({ roomId, secret, roomName, episodeFollow }) {
     .sendMessage({
       type: "SP_SET_ROOM_STATE",
       windowId: myWindowId,
+      tabId: myTabId,
       inRoom: true,
       room: { roomId, secret, roomName, episodeFollow },
     })
@@ -591,7 +597,7 @@ async function leaveRoom() {
   els.mediaPermissionBanner.classList.add("hidden");
   els.incomingLinkCard.classList.add("hidden");
   await chrome.runtime
-    .sendMessage({ type: "SP_SET_ROOM_STATE", windowId: myWindowId, inRoom: false })
+    .sendMessage({ type: "SP_SET_ROOM_STATE", windowId: myWindowId, tabId: myTabId, inRoom: false })
     .catch(() => {});
 
   postToHost("UI_ROOM_STATE", { inRoom: false });
@@ -849,7 +855,7 @@ async function handleSyncMessage(msg) {
 
       if (msg.autoFollow && els.chkEpisodeFollowRoom.checked && sameOrigin) {
         await chrome.runtime
-          .sendMessage({ type: "SP_NAVIGATE_TAB", windowId: myWindowId, url })
+          .sendMessage({ type: "SP_NAVIGATE_TAB", windowId: myWindowId, tabId: myTabId, url })
           .catch(() => {});
       } else {
         pendingIncomingUrl = url;
@@ -894,10 +900,18 @@ window.addEventListener("message", (event) => {
   }
 });
 
-// Inbound messages from service worker (strictly scoped to myWindowId)
+// Inbound messages from service worker (strictly scoped to myTabId)
 chrome.runtime.onMessage.addListener((message) => {
   if (!message || typeof message.type !== "string") return false;
+  if (message.tabId != null && myTabId != null && message.tabId !== myTabId) {
+    return false;
+  }
   if (message.windowId != null && myWindowId != null && message.windowId !== myWindowId) {
+    return false;
+  }
+
+  if (message.type === "SP_TAB_CLOSED") {
+    if (inRoom) leaveRoom();
     return false;
   }
 
@@ -1067,7 +1081,12 @@ async function handlePendingJoin(payload) {
     const curUrl = activeTabInfo.url || "";
     if (!curUrl || curUrl.includes("/join")) {
       await chrome.runtime
-        .sendMessage({ type: "SP_NAVIGATE_TAB", windowId: myWindowId, url: payload.videoUrl })
+        .sendMessage({
+          type: "SP_NAVIGATE_TAB",
+          windowId: myWindowId,
+          tabId: myTabId,
+          url: payload.videoUrl,
+        })
         .catch(() => {});
     }
   }
@@ -1395,6 +1414,7 @@ function bindEvents() {
           .sendMessage({
             type: "SP_SET_ROOM_STATE",
             windowId: myWindowId,
+            tabId: myTabId,
             inRoom: true,
             room: {
               roomId: parsed.roomId,
@@ -1405,7 +1425,12 @@ function bindEvents() {
           })
           .catch(() => {});
         await chrome.runtime
-          .sendMessage({ type: "SP_NAVIGATE_TAB", windowId: myWindowId, url: parsed.videoUrl })
+          .sendMessage({
+            type: "SP_NAVIGATE_TAB",
+            windowId: myWindowId,
+            tabId: myTabId,
+            url: parsed.videoUrl,
+          })
           .catch(() => {});
         return;
       }
@@ -1452,7 +1477,12 @@ function bindEvents() {
   els.btnOpenIncoming.addEventListener("click", async () => {
     if (pendingIncomingUrl) {
       await chrome.runtime
-        .sendMessage({ type: "SP_NAVIGATE_TAB", windowId: myWindowId, url: pendingIncomingUrl })
+        .sendMessage({
+          type: "SP_NAVIGATE_TAB",
+          windowId: myWindowId,
+          tabId: myTabId,
+          url: pendingIncomingUrl,
+        })
         .catch(() => {});
     }
     els.incomingLinkCard.classList.add("hidden");
@@ -1568,13 +1598,16 @@ function bindEvents() {
       myWindowId = null;
     }
   }
+  if (ctx?.tabId != null) {
+    myTabId = ctx.tabId;
+  }
 
   await loadSettings();
   await attachActiveTab();
   postToHost("UI_READY");
 
   const pendingRes = await chrome.runtime
-    .sendMessage({ type: "SP_CONSUME_PENDING_JOIN", windowId: myWindowId })
+    .sendMessage({ type: "SP_CONSUME_PENDING_JOIN", windowId: myWindowId, tabId: myTabId })
     .catch(() => null);
   if (pendingRes?.pendingJoin) {
     await handlePendingJoin(pendingRes.pendingJoin);
@@ -1582,7 +1615,7 @@ function bindEvents() {
   }
 
   const activeRoomRes = await chrome.runtime
-    .sendMessage({ type: "SP_GET_ACTIVE_ROOM", windowId: myWindowId })
+    .sendMessage({ type: "SP_GET_ACTIVE_ROOM", windowId: myWindowId, tabId: myTabId })
     .catch(() => null);
   if (activeRoomRes?.room?.inRoom && activeRoomRes.room.roomId && activeRoomRes.room.secret) {
     await enterRoom(activeRoomRes.room);
