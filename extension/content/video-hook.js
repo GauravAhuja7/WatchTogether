@@ -151,6 +151,12 @@
       return true;
     }
     if (video.closest("[hidden]")) return true;
+    // Ignore decorative page videos sitting behind an active native modal dialog (e.g. streaming modal)
+    const modals = document.querySelectorAll("dialog:modal");
+    if (modals.length > 0) {
+      const topModal = modals[modals.length - 1];
+      if (!topModal.contains(video)) return true;
+    }
     try {
       const style = getComputedStyle(video);
       if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) {

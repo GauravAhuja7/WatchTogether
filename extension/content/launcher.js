@@ -31,7 +31,7 @@
   const host = document.createElement("div");
   host.id = "wwm-ext-root";
   host.style.cssText =
-    "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483645;";
+    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483646;";
   const shadow = host.attachShadow({ mode: "open" });
 
   const style = document.createElement("style");
@@ -401,7 +401,7 @@
   const pipLayer = document.createElement("div");
   pipLayer.id = "wwm-pip-host";
   pipLayer.style.cssText =
-    "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483645;";
+    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483645;";
   (document.documentElement || document.body).appendChild(pipLayer);
 
   // Idle pill
@@ -581,6 +581,13 @@
           transition: margin-right 0.18s ease !important;
           overflow-x: hidden !important;
         }
+        dialog:modal {
+          max-width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
+          width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
+          margin-left: 0 !important;
+          margin-right: ${SIDEBAR_WIDTH}px !important;
+          box-sizing: border-box !important;
+        }
       `);
     }
     if (cinemaActive) {
@@ -616,6 +623,7 @@
       position: fixed;
       top: 0;
       right: 0;
+      margin: 0 !important;
       width: ${SIDEBAR_WIDTH}px;
       height: 100vh;
       border: 0;
@@ -623,7 +631,7 @@
       background: #141416;
       box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
     `;
-    (document.documentElement || document.body).appendChild(frame);
+    getTopLayerContainer().appendChild(frame);
     sidebarIframe = frame;
     return frame;
   }
@@ -635,6 +643,7 @@
         position: fixed;
         top: 0;
         right: 0;
+        margin: 0 !important;
         width: ${SIDEBAR_WIDTH}px;
         height: 100vh;
         border: 0;
@@ -650,6 +659,7 @@
         position: fixed;
         top: 0;
         right: -12px;
+        margin: 0 !important;
         width: 1px;
         height: 1px;
         border: 0;
@@ -679,6 +689,7 @@
     const frame = ensureSidebarIframe();
     if (!frame) return;
     uiMode = "open";
+    syncTopLayerHosts();
     applySidebarGeometry();
     updateLayoutCss();
     syncControlsVisibility();
@@ -688,6 +699,7 @@
     if (!sidebarIframe) return;
     emojiBarDismissed = false;
     uiMode = "minimized";
+    syncTopLayerHosts();
     applySidebarGeometry();
     updateLayoutCss();
     syncControlsVisibility();
@@ -952,23 +964,85 @@
     if (e.key === "Escape" && cinemaActive) exitCinemaMode();
   });
 
-  // Reparent PiP & Shadow hosts inside native fullscreenElement (e.g. YouTube 'f' fullscreen)
-  // so separate PiP windows & dock ALWAYS stay visible even in site-native fullscreen!
-  function syncFullscreenHosts() {
+  // Reparent PiP & Shadow hosts inside active top-layer containers:
+  // 1) document.fullscreenElement (e.g. YouTube 'f' fullscreen)
+  // 2) top-most open <dialog:modal> (e.g. 1waves.gd's #streaming modal via .showModal())
+  // Uses atomic moveBefore() when available so existing state isn't interrupted.
+  function getTopLayerContainer() {
     const fsEl = document.fullscreenElement;
-    const container =
-      fsEl && fsEl !== document.documentElement && fsEl.nodeType === 1
-        ? fsEl
-        : document.documentElement || document.body;
-    if (pipLayer.parentElement !== container) container.appendChild(pipLayer);
-    if (host.parentElement !== container) container.appendChild(host);
-    if (sidebarIframe && sidebarIframe.parentElement !== container) {
-      container.appendChild(sidebarIframe);
+    if (fsEl && fsEl !== document.documentElement && fsEl.nodeType === 1) {
+      return fsEl;
     }
+    const modals = document.querySelectorAll("dialog:modal");
+    if (modals.length > 0) {
+      return modals[modals.length - 1];
+    }
+    return document.documentElement || document.body;
   }
 
+  function mountIntoContainer(container, node) {
+    if (!container || !node) return;
+    if (node.parentElement === container && container.lastElementChild === node) return;
+    if (typeof container.moveBefore === "function" && document.contains(node)) {
+      try {
+        container.moveBefore(node, null);
+        return;
+      } catch {
+        // Fallback when crossing contexts/disconnected
+      }
+    }
+    container.appendChild(node);
+  }
+
+  function syncTopLayerHosts() {
+    const container = getTopLayerContainer();
+    mountIntoContainer(container, pipLayer);
+    mountIntoContainer(container, host);
+    if (sidebarIframe) mountIntoContainer(container, sidebarIframe);
+  }
+
+  let topLayerSyncScheduled = false;
+  function scheduleTopLayerSync() {
+    if (topLayerSyncScheduled) return;
+    topLayerSyncScheduled = true;
+    requestAnimationFrame(() => {
+      topLayerSyncScheduled = false;
+      syncTopLayerHosts();
+    });
+  }
+
+  const topLayerObserver = new MutationObserver((mutations) => {
+    for (const m of mutations) {
+      if (m.type === "attributes" && m.target?.tagName === "DIALOG") {
+        scheduleTopLayerSync();
+        return;
+      }
+      if (m.type === "childList") {
+        for (const n of m.addedNodes) {
+          if (n.nodeType === 1 && (n.tagName === "DIALOG" || n.querySelector?.("dialog"))) {
+            scheduleTopLayerSync();
+            return;
+          }
+        }
+        for (const n of m.removedNodes) {
+          if (n === host || n === pipLayer || n === sidebarIframe || (n.nodeType === 1 && n.contains?.(host))) {
+            scheduleTopLayerSync();
+            return;
+          }
+        }
+      }
+    }
+  });
+  topLayerObserver.observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["open"],
+  });
+  syncTopLayerHosts();
+
   document.addEventListener("fullscreenchange", () => {
-    syncFullscreenHosts();
+    syncTopLayerHosts();
     postCommandToSidebar("HOST_MODE_STATE", {
       uiMode,
       cinemaActive,
