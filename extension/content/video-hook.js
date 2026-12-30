@@ -26,6 +26,7 @@
   let lastReportedPaused = null;
   let lastSeekTarget = null;
   let lastSeekCheckTimer = null;
+  let lastUserInteractionAt = 0;
 
   // Audio ducking state
   let userBaseVolume = 1.0;
@@ -144,12 +145,33 @@
     return out;
   }
 
+  function isHiddenOrPreviewVideo(video) {
+    if (!video || !document.contains(video)) return true;
+    if (isYouTube && video.closest("ytd-video-preview, ytd-reel-video-renderer, ytd-thumbnail")) {
+      return true;
+    }
+    if (video.closest("[hidden]")) return true;
+    try {
+      const style = getComputedStyle(video);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) === 0) {
+        return true;
+      }
+    } catch {
+      // Ignore detached style errors
+    }
+    return false;
+  }
+
   function scoreVideo(video) {
+    if (isHiddenOrPreviewVideo(video)) return 0;
     const rect = video.getBoundingClientRect();
     const area = Math.max(0, rect.width) * Math.max(0, rect.height);
     if (area < 12000 && video.readyState < 1) return 0;
 
     let score = area;
+    if (isYouTube && (video.closest("#movie_player") || video.classList.contains("html5-main-video"))) {
+      score += 250000;
+    }
     const dur = video.duration;
     if (Number.isFinite(dur) && dur > 60) score += 60000;
     else if (Number.isFinite(dur) && dur > 15) score += 20000;
@@ -291,6 +313,7 @@
           if (Number.isFinite(video.currentTime)) lastNonAdTime = video.currentTime;
         }
         if (isAdPlaying || performance.now() < suppressPlayUntil) return;
+        lastUserInteractionAt = performance.now();
         lastReportedPaused = false;
         safeSend({ type: "VIDEO_EVENT", event: "play", payload: getSnapshot() });
       },
@@ -305,6 +328,7 @@
           if (Number.isFinite(video.currentTime)) lastNonAdTime = video.currentTime;
         }
         if (isAdPlaying || performance.now() < suppressPauseUntil || video.ended) return;
+        lastUserInteractionAt = performance.now();
         lastReportedPaused = true;
         safeSend({ type: "VIDEO_EVENT", event: "pause", payload: getSnapshot() });
       },
@@ -326,6 +350,7 @@
       "seeked",
       () => {
         if (isAdPlaying || performance.now() < suppressSeekUntil) return;
+        lastUserInteractionAt = performance.now();
         safeSend({ type: "VIDEO_EVENT", event: "seeked", payload: getSnapshot() });
       },
       opts
@@ -411,11 +436,21 @@
       return { ok: true, skipped: "ad-playing" };
     }
 
+    const isBackgroundDrift = cmd.explicit === false;
+    if (
+      isBackgroundDrift &&
+      (cmd.action === "play" || cmd.action === "pause" || cmd.action === "seek") &&
+      performance.now() - lastUserInteractionAt < 1000
+    ) {
+      return { ok: true, skipped: "recent-user-action", state: getSnapshot() };
+    }
+
     switch (cmd.action) {
       case "play": {
-        suppressPlay(450);
-        if (Number.isFinite(cmd.time) && Math.abs(activeVideo.currentTime - cmd.time) > 0.25) {
-          suppressSeek(500);
+        suppressPlay(900);
+        const seekThreshold = cmd.forceSeek ? 0.25 : 0.9;
+        if (Number.isFinite(cmd.time) && Math.abs(activeVideo.currentTime - cmd.time) > seekThreshold) {
+          suppressSeek(1200);
           await performSeek(cmd.time);
         }
         if (isNetflix) {
@@ -429,15 +464,16 @@
       }
 
       case "pause": {
-        suppressPause(450);
+        suppressPause(900);
         if (isNetflix) {
           const r = await sendNetflix("PAUSE");
           if (!r.ok) activeVideo.pause();
         } else {
           activeVideo.pause();
         }
-        if (Number.isFinite(cmd.time) && Math.abs(activeVideo.currentTime - cmd.time) > 0.25) {
-          suppressSeek(500);
+        const seekThreshold = cmd.forceSeek ? 0.25 : 1.2;
+        if (Number.isFinite(cmd.time) && Math.abs(activeVideo.currentTime - cmd.time) > seekThreshold) {
+          suppressSeek(1200);
           await performSeek(cmd.time);
         }
         lastReportedPaused = true;
@@ -445,7 +481,7 @@
       }
 
       case "seek": {
-        suppressSeek(500);
+        suppressSeek(1200);
         await performSeek(cmd.time);
         if (cmd.resetRate !== false && Math.abs(activeVideo.playbackRate - 1) > 0.005) {
           await setRate(1.0);

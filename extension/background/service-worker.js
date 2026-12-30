@@ -356,6 +356,7 @@ async function handleAsyncMessage(message, sender) {
       const session = await chrome.storage.session.get([
         SESSION_KEYS.VIDEO_REGISTRY,
         SESSION_KEYS.TARGETS_BY_TAB,
+        SESSION_KEYS.ROOM_SESSIONS,
       ]);
       const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
       const key = `${tabId}:${frameId}`;
@@ -376,10 +377,15 @@ async function handleAsyncMessage(message, sender) {
       };
 
       const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      const tabTarget = targets[tabKey];
+      let tabTarget = targets[tabKey];
+      const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
       const updates = { [SESSION_KEYS.VIDEO_REGISTRY]: registry };
 
-      if (tabTarget) {
+      if (!tabTarget && activeRoom?.inRoom) {
+        tabTarget = { tabId, frameId, inRoom: true };
+        targets[tabKey] = tabTarget;
+        updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
+      } else if (tabTarget) {
         const currentFrame = tabTarget.frameId ?? 0;
         const currentEntry = registry[`${tabId}:${currentFrame}`];
         const currentStale = !currentEntry || Date.now() - currentEntry.updatedAt > 4000;
@@ -406,8 +412,19 @@ async function handleAsyncMessage(message, sender) {
 
     case "VIDEO_EVENT": {
       if (tabId === undefined || windowId === undefined) return { ok: false };
-      const session = await chrome.storage.session.get(SESSION_KEYS.TARGETS_BY_TAB);
-      const tabTarget = (session[SESSION_KEYS.TARGETS_BY_TAB] || {})[String(tabId)];
+      const tabKey = String(tabId);
+      const session = await chrome.storage.session.get([
+        SESSION_KEYS.TARGETS_BY_TAB,
+        SESSION_KEYS.ROOM_SESSIONS,
+      ]);
+      const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+      let tabTarget = targets[tabKey];
+      const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
+      if (!tabTarget && activeRoom?.inRoom) {
+        tabTarget = { tabId, frameId, inRoom: true };
+        targets[tabKey] = tabTarget;
+        await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
+      }
       if (tabTarget && (tabTarget.frameId ?? 0) === frameId) {
         await safeRuntimeSend({
           type: "SP_VIDEO_EVENT",

@@ -130,6 +130,11 @@ let myTabId = null;
 let pendingIncomingUrl = "";
 let lastBroadcastNavUrl = "";
 let preAdSnapshot = { time: 0, wasPaused: false };
+let lastHeartbeatRecvAt = 0;
+let suppressHeartbeatUntil = 0;
+let driftSyncCooldownUntil = 0;
+let stateMismatchTicks = 0;
+let syncCmdInFlight = false;
 
 function remoteName() {
   return !remoteState.name || remoteState.name === "You" ? "Friend" : remoteState.name;
@@ -422,7 +427,7 @@ function updateConnBadge(text, mode = "") {
 }
 
 async function sendToVideo(cmd) {
-  return chrome.runtime
+  const res = await chrome.runtime
     .sendMessage({
       type: "SP_SEND_TO_VIDEO",
       windowId: myWindowId,
@@ -430,6 +435,16 @@ async function sendToVideo(cmd) {
       payload: { type: "WWM_SYNC_CMD", cmd },
     })
     .catch(() => null);
+  const snap = res?.result?.state;
+  if (snap && typeof snap.currentTime === "number") {
+    localVideoState = { ...localVideoState, ...snap };
+    lastHeartbeatRecvAt = Date.now();
+    if (cmd.action === "play" || cmd.action === "pause" || cmd.action === "seek") {
+      suppressHeartbeatUntil = Date.now() + 450;
+    }
+    if (inRoom) renderParticipants();
+  }
+  return res;
 }
 
 async function toastOnTab(text, actionLabel = "", actionUrl = "") {
@@ -532,6 +547,7 @@ async function attachActiveTab() {
   };
   if (res.video) {
     localVideoState = { ...localVideoState, ...res.video };
+    lastHeartbeatRecvAt = Date.now();
     els.btnAttachTab.classList.add("hidden");
   } else {
     localVideoState = { ...localVideoState, videoScore: 0 };
@@ -673,8 +689,13 @@ function formatDriftLabel(driftSec, state) {
 
 function startDriftEvalLoop() {
   clearInterval(driftEvalTimer);
-  driftEvalTimer = setInterval(() => {
+  stateMismatchTicks = 0;
+  driftEvalTimer = setInterval(async () => {
     if (!inRoom || !remoteState.peerId) return;
+    const now = Date.now();
+    if (!localVideoState.videoScore || now - lastHeartbeatRecvAt > 1400) {
+      await attachActiveTab();
+    }
     if (!localVideoState.videoScore) {
       els.driftPill.textContent =
         syncEngine.vector.state === "ad" || remoteState.adPlaying
@@ -692,20 +713,52 @@ function startDriftEvalLoop() {
       els.driftPill.className = "drift-pill warn";
       return;
     }
-    const decision = syncEngine.evaluateDrift(localVideoState);
-    if (decision.action === "seek") {
-      sendToVideo({ action: "seek", time: decision.targetTime, resetRate: true });
-    } else if (decision.action === "slew") {
-      sendToVideo({ action: "set_rate", rate: decision.rate });
-    } else if (decision.action === "play") {
-      sendToVideo({ action: "play", time: decision.targetTime });
-    } else if (decision.action === "pause") {
-      sendToVideo({ action: "pause", time: decision.targetTime });
-    }
 
+    const decision = syncEngine.evaluateDrift(localVideoState);
     const badge = formatDriftLabel(decision.driftSec, syncEngine.vector.state);
     els.driftPill.textContent = badge.text;
     els.driftPill.className = `drift-pill ${badge.cls}`;
+
+    if (syncCmdInFlight || now < driftSyncCooldownUntil) {
+      return;
+    }
+
+    if (decision.action === "play" || decision.action === "pause") {
+      stateMismatchTicks++;
+      // Require 2 consecutive ticks (~1s) before letting the background drift loop override play/pause
+      if (stateMismatchTicks < 2) return;
+      stateMismatchTicks = 0;
+      driftSyncCooldownUntil = now + 1100;
+      syncCmdInFlight = true;
+      try {
+        await sendToVideo({
+          action: decision.action,
+          time: decision.targetTime,
+          explicit: false,
+        });
+      } finally {
+        syncCmdInFlight = false;
+      }
+      return;
+    }
+
+    stateMismatchTicks = 0;
+    if (decision.action === "seek") {
+      driftSyncCooldownUntil = now + 1100;
+      syncCmdInFlight = true;
+      try {
+        await sendToVideo({
+          action: "seek",
+          time: decision.targetTime,
+          resetRate: true,
+          explicit: false,
+        });
+      } finally {
+        syncCmdInFlight = false;
+      }
+    } else if (decision.action === "slew") {
+      sendToVideo({ action: "set_rate", rate: decision.rate, explicit: false });
+    }
   }, 500);
 }
 
@@ -772,21 +825,26 @@ async function handleSyncMessage(msg) {
       if (!accepted) return;
 
       remoteState.adPlaying = vector.state === "ad";
+      stateMismatchTicks = 0;
+      driftSyncCooldownUntil = Date.now() + 1200;
       renderParticipants();
       if (localVideoState.adPlaying) return;
 
       const targetTime = syncEngine.computeExpectedPosition();
-      if (msg.vector?.force || msg.vector?.forceSeek) {
-        await sendToVideo({ action: "seek", time: targetTime, resetRate: true });
-      }
-      if (vector.state === "ad") {
-        await sendToVideo({ action: "pause", time: targetTime });
-        els.driftPill.textContent = "Waiting for friend's ad…";
-        els.driftPill.className = "drift-pill warn";
-      } else if (vector.state === "buffering" || vector.state === "paused") {
-        await sendToVideo({ action: "pause", time: targetTime });
-      } else if (vector.state === "playing") {
-        await sendToVideo({ action: "play", time: targetTime });
+      const forceSeek = Boolean(msg.vector?.force || msg.vector?.forceSeek);
+      syncCmdInFlight = true;
+      try {
+        if (vector.state === "ad") {
+          await sendToVideo({ action: "pause", time: targetTime, forceSeek, explicit: true });
+          els.driftPill.textContent = "Waiting for friend's ad…";
+          els.driftPill.className = "drift-pill warn";
+        } else if (vector.state === "buffering" || vector.state === "paused") {
+          await sendToVideo({ action: "pause", time: targetTime, forceSeek, explicit: true });
+        } else if (vector.state === "playing") {
+          await sendToVideo({ action: "play", time: targetTime, forceSeek, explicit: true });
+        }
+      } finally {
+        syncCmdInFlight = false;
       }
       break;
     }
@@ -939,6 +997,10 @@ chrome.runtime.onMessage.addListener((message) => {
 
   if (message.type === "SP_VIDEO_FOUND" || message.type === "SP_VIDEO_HEARTBEAT") {
     const p = message.payload;
+    lastHeartbeatRecvAt = Date.now();
+    if (message.type === "SP_VIDEO_HEARTBEAT" && Date.now() < suppressHeartbeatUntil) {
+      return false;
+    }
     const wasMissing = !localVideoState.videoScore;
     localVideoState = { ...localVideoState, ...p };
     activeTabInfo = { tabId: message.tabId, url: p.url || activeTabInfo.url, title: p.title || activeTabInfo.title };
@@ -965,6 +1027,10 @@ chrome.runtime.onMessage.addListener((message) => {
     const evt = message.event;
     const p = message.payload || {};
     localVideoState = { ...localVideoState, ...p };
+    lastHeartbeatRecvAt = Date.now();
+    suppressHeartbeatUntil = Date.now() + 450;
+    driftSyncCooldownUntil = Date.now() + 1000;
+    stateMismatchTicks = 0;
 
     if (evt === "ad_started") {
       preAdSnapshot = {
@@ -1032,8 +1098,12 @@ chrome.runtime.onMessage.addListener((message) => {
     if (evt === "play") nextState = "playing";
     else if (evt === "pause") nextState = "paused";
     else if (evt === "seeked") {
-      nextState = p.paused ? "paused" : "playing";
-      forceSeek = true;
+      const tinyPausedNudge =
+        p.paused && Math.abs((p.currentTime || 0) - syncEngine.vector.position) < 0.35;
+      if (!tinyPausedNudge) {
+        nextState = p.paused ? "paused" : "playing";
+        forceSeek = true;
+      }
     } else if (evt === "buffering") nextState = "buffering";
     else if (evt === "ready" && syncEngine.vector.bufferedBy === localPeerId) {
       nextState = p.paused ? "paused" : "playing";
