@@ -31,6 +31,7 @@ const els = {
   localVideo: $("local-video"),
 
   inputRoomName: $("input-room-name"),
+  inputDisplayName: $("input-display-name"),
   chkEpisodeFollowLobby: $("chk-episode-follow-lobby"),
   btnCreateRoom: $("btn-create-room"),
   inputJoinCode: $("input-join-code"),
@@ -72,6 +73,9 @@ const els = {
 
   footerAvatar: $("footer-avatar"),
   profileChip: $("profile-chip"),
+  btnEditName: $("btn-edit-name"),
+  formInlineName: $("form-inline-name"),
+  inputInlineName: $("input-inline-name"),
   btnOpenSettings: $("btn-open-settings"),
   btnToggleTheme: $("btn-toggle-theme"),
 
@@ -486,6 +490,9 @@ async function loadSettings() {
   const name = settings.displayName || "You";
   els.profileChip.textContent = name;
   els.footerAvatar.textContent = name[0].toUpperCase();
+  if (els.inputDisplayName) {
+    els.inputDisplayName.value = name === "You" ? "" : name;
+  }
   els.sliderDuckVolume.value = String(Math.round(settings.videoDuckVolume * 100));
   els.valDuckVolume.textContent = `${els.sliderDuckVolume.value}%`;
   els.chkAutoDuck.checked = settings.autoDuckEnabled !== false;
@@ -503,6 +510,25 @@ async function saveSettings(patch) {
   const name = settings.displayName || "You";
   els.profileChip.textContent = name;
   els.footerAvatar.textContent = name[0].toUpperCase();
+  if (els.inputDisplayName && document.activeElement !== els.inputDisplayName) {
+    els.inputDisplayName.value = name === "You" ? "" : name;
+  }
+}
+
+async function applyDisplayName(rawName) {
+  const displayName = String(rawName || "").trim().slice(0, 48) || "You";
+  await saveSettings({ displayName });
+  if (inRoom) {
+    peerClient.updateDisplayName(displayName);
+    peerClient.sendSync({
+      type: "HELLO",
+      name: displayName,
+      micOn: peerClient.micEnabled,
+      camOn: peerClient.camEnabled,
+    });
+    renderParticipants();
+    if (pipOpen.self) syncPipCard("self");
+  }
 }
 
 function buildInviteDisplay(roomId, secret, roomName, videoUrl = "") {
@@ -649,7 +675,10 @@ function handleConnectionStatus(status) {
 function startClockSyncLoop() {
   clearInterval(clockSyncTimer);
   clockSyncTimer = setInterval(() => {
-    if (!peerClient.isHost && peerClient.clockChannel?.readyState === "open") {
+    if (
+      !peerClient.isHost &&
+      (peerClient.clockChannel?.readyState === "open" || peerClient.ws?.readyState === WebSocket.OPEN)
+    ) {
       runClockProbeBurst();
     }
   }, 15_000);
@@ -658,7 +687,10 @@ function startClockSyncLoop() {
 function runClockProbeBurst() {
   let sent = 0;
   const burstTimer = setInterval(() => {
-    if (sent >= 6 || peerClient.clockChannel?.readyState !== "open") {
+    if (
+      sent >= 6 ||
+      (peerClient.clockChannel?.readyState !== "open" && peerClient.ws?.readyState !== WebSocket.OPEN)
+    ) {
       clearInterval(burstTimer);
       return;
     }
@@ -800,7 +832,8 @@ async function forceSyncNow() {
 function pushMyTimeToFriend() {
   const vector = syncEngine.createLocalVector(
     localVideoState.paused ? "paused" : "playing",
-    localVideoState.currentTime
+    localVideoState.currentTime,
+    { userAction: true }
   );
   peerClient.sendSync({
     type: "TIMING_STATE",
@@ -869,7 +902,10 @@ async function handleSyncMessage(msg) {
         ? "paused"
         : "playing";
       const pos = localVideoState.adPlaying ? preAdSnapshot.time : localVideoState.currentTime;
-      const vector = syncEngine.createLocalVector(state, pos);
+      const vector = syncEngine.createLocalVector(state, pos, {
+        keepVersion: !msg.force,
+        userAction: false,
+      });
       peerClient.sendSync({
         type: "TIMING_STATE",
         vector: { ...vector, force: Boolean(msg.force) },
@@ -1056,6 +1092,7 @@ chrome.runtime.onMessage.addListener((message) => {
       };
       const vector = syncEngine.createLocalVector("ad", preAdSnapshot.time, {
         adBy: localPeerId,
+        userAction: true,
       });
       peerClient.sendSync({
         type: "TIMING_STATE",
@@ -1078,6 +1115,7 @@ chrome.runtime.onMessage.addListener((message) => {
         sendToVideo({ action: "pause", time: resumeTime });
         const vector = syncEngine.createLocalVector("ad", resumeTime, {
           adBy: remoteState.peerId,
+          userAction: true,
         });
         peerClient.sendSync({
           type: "TIMING_STATE",
@@ -1088,7 +1126,7 @@ chrome.runtime.onMessage.addListener((message) => {
         els.driftPill.className = "drift-pill warn";
       } else {
         const nextState = !p.paused || !preAdSnapshot.wasPaused ? "playing" : "paused";
-        const vector = syncEngine.createLocalVector(nextState, resumeTime);
+        const vector = syncEngine.createLocalVector(nextState, resumeTime, { userAction: true });
         vector.forceSeek = true;
         if (nextState === "playing") {
           sendToVideo({ action: "play", time: resumeTime });
@@ -1127,7 +1165,11 @@ chrome.runtime.onMessage.addListener((message) => {
     }
 
     if (nextState) {
-      const vector = syncEngine.createLocalVector(nextState, p.currentTime);
+      const isExplicitAction =
+        evt === "play" || evt === "pause" || evt === "seeked";
+      const vector = syncEngine.createLocalVector(nextState, p.currentTime, {
+        userAction: isExplicitAction,
+      });
       if (forceSeek) vector.forceSeek = true;
       peerClient.sendSync({
         type: "TIMING_STATE",
@@ -1475,7 +1517,42 @@ function bindEvents() {
     chrome.tabs.create({ url: chrome.runtime.getURL("sidepanel/permissions.html") });
   });
 
+  if (els.inputDisplayName) {
+    els.inputDisplayName.addEventListener("change", () => {
+      applyDisplayName(els.inputDisplayName.value);
+    });
+  }
+
+  els.btnEditName.addEventListener("click", () => {
+    els.btnEditName.classList.add("hidden");
+    els.formInlineName.classList.remove("hidden");
+    els.inputInlineName.value = settings.displayName === "You" ? "" : settings.displayName || "";
+    els.inputInlineName.focus();
+    els.inputInlineName.select();
+  });
+
+  const closeInlineNameEditor = () => {
+    els.formInlineName.classList.add("hidden");
+    els.btnEditName.classList.remove("hidden");
+  };
+
+  els.inputInlineName.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeInlineNameEditor();
+    }
+  });
+
+  els.formInlineName.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await applyDisplayName(els.inputInlineName.value);
+    closeInlineNameEditor();
+  });
+
   els.btnCreateRoom.addEventListener("click", async () => {
+    if (els.inputDisplayName && els.inputDisplayName.value.trim()) {
+      await applyDisplayName(els.inputDisplayName.value);
+    }
     const roomId = randomToken(10);
     const secret = randomToken(22);
     const roomName = els.inputRoomName.value.trim() || activeTabInfo.title || "Watch Party";
@@ -1488,6 +1565,9 @@ function bindEvents() {
   });
 
   els.btnJoinRoom.addEventListener("click", async () => {
+    if (els.inputDisplayName && els.inputDisplayName.value.trim()) {
+      await applyDisplayName(els.inputDisplayName.value);
+    }
     const parsed = parseJoinInput(els.inputJoinCode.value);
     if (!parsed) {
       setLobbyHint("Paste a valid invite link or room:secret code.", true);
@@ -1646,14 +1726,13 @@ function bindEvents() {
     const videoMaxBitrateKbps = Math.min(2000, Math.max(150, Number(els.setBitrate.value) || 650));
     const showFloatingLauncher = els.setShowLauncher.checked;
     await saveSettings({
-      displayName,
       signalingUrl,
       inviteBaseUrl,
       videoMaxBitrateKbps,
       showFloatingLauncher,
     });
+    await applyDisplayName(displayName);
     if (inRoom) {
-      peerClient.updateDisplayName(displayName);
       peerClient.setVideoMaxBitrate(videoMaxBitrateKbps);
       els.outputRoomLink.value = buildInviteDisplay(
         peerClient.roomId,
@@ -1661,8 +1740,6 @@ function bindEvents() {
         peerClient.roomName,
         activeTabInfo.url
       );
-      renderParticipants();
-      if (pipOpen.self) syncPipCard("self");
     }
     els.dialogSettings.close();
   });

@@ -76,17 +76,22 @@ export class WatchSyncEngine {
     this.clock = new ClockSyncEstimator();
     this.nowFn = options.nowFn || (() => performance.now());
 
+    this.highestSeenVersion = 0;
+
     // Authoritative W3C-style Timing Vector
     this.vector = {
       version: 0,
       state: "paused", // 'playing' | 'paused' | 'buffering' | 'ad'
       position: 0,
       atRefTime: this.refNow(),
+      receivedAtLocal: this.nowFn(),
       unsyncedClock: false,
       playbackRate: 1.0,
       updatedBy: this.localPeerId,
       bufferedBy: null,
       adBy: null,
+      userAction: false,
+      sentAt: Date.now(),
     };
 
     this.lastLocalState = {
@@ -110,50 +115,85 @@ export class WatchSyncEngine {
   }
 
   /**
-   * Build a new Timing Vector triggered by a local user interaction.
+   * Build a new Timing Vector triggered by a local interaction or state reply.
    */
   createLocalVector(nextState, position, extra = {}) {
+    const nowLocal = this.nowFn();
+    const nextVersion =
+      extra.keepVersion && this.vector.version > 0
+        ? this.vector.version
+        : Math.max(this.vector.version, this.highestSeenVersion) + 1;
+    this.highestSeenVersion = Math.max(this.highestSeenVersion, nextVersion);
     this.vector = {
-      version: this.vector.version + 1,
+      version: nextVersion,
       state: nextState,
       position: Math.max(0, Number(position) || 0),
-      atRefTime: this.refNow(),
+      atRefTime: this.isMaster ? nowLocal : this.clock.toRefTime(nowLocal),
+      receivedAtLocal: nowLocal,
       unsyncedClock: !this.isMaster && !this.clock.synced,
       playbackRate: 1.0,
       updatedBy: this.localPeerId,
       bufferedBy: extra.bufferedBy ?? (nextState === "buffering" ? this.localPeerId : null),
       adBy: extra.adBy ?? (nextState === "ad" ? this.localPeerId : null),
+      userAction: Boolean(extra.userAction),
+      sentAt: Date.now(),
     };
     return { ...this.vector };
   }
 
   /**
-   * Apply an incoming remote Timing Vector using deterministic version conflict resolution.
+   * Apply an incoming remote Timing Vector with equal bidirectional control for user actions.
    * Returns { accepted: boolean, vector }
    */
   applyRemoteVector(incoming, senderIsMaster = false) {
     if (!incoming || typeof incoming.version !== "number") {
       return { accepted: false, vector: this.vector };
     }
+    this.highestSeenVersion = Math.max(this.highestSeenVersion, incoming.version);
     const cur = this.vector;
-    const newer =
-      incoming.version > cur.version ||
-      (incoming.version === cur.version && senderIsMaster && !this.isMaster);
+    const incomingSentAt = Number(incoming.sentAt) || 0;
+    const curSentAt = Number(cur.sentAt) || 0;
 
-    if (!newer && !incoming.force) {
+    let newer = false;
+    if (incoming.force) {
+      newer = true;
+    } else if (incoming.userAction) {
+      if (!cur.userAction) {
+        newer = incoming.version >= cur.version || incomingSentAt >= curSentAt;
+      } else if (incomingSentAt !== curSentAt) {
+        newer = incomingSentAt > curSentAt;
+      } else {
+        newer =
+          incoming.version > cur.version ||
+          (incoming.version === cur.version && senderIsMaster && !this.isMaster);
+      }
+    } else {
+      newer =
+        incoming.version > cur.version ||
+        (incoming.version === cur.version &&
+          !cur.userAction &&
+          senderIsMaster &&
+          !this.isMaster);
+    }
+
+    if (!newer) {
       return { accepted: false, vector: cur };
     }
 
+    const nowLocal = this.nowFn();
     this.vector = {
-      version: incoming.version,
+      version: Math.max(incoming.version, cur.version),
       state: incoming.state || "paused",
       position: Math.max(0, Number(incoming.position) || 0),
       atRefTime: Number.isFinite(incoming.atRefTime) ? incoming.atRefTime : this.refNow(),
+      receivedAtLocal: nowLocal,
       unsyncedClock: Boolean(incoming.unsyncedClock),
       playbackRate: Number(incoming.playbackRate) || 1.0,
       updatedBy: incoming.updatedBy || "remote",
       bufferedBy: incoming.bufferedBy ?? null,
       adBy: incoming.adBy ?? null,
+      userAction: Boolean(incoming.userAction),
+      sentAt: incomingSentAt || Date.now(),
     };
     return { accepted: true, vector: { ...this.vector } };
   }
@@ -161,9 +201,10 @@ export class WatchSyncEngine {
   computeExpectedPosition(refNow = this.refNow()) {
     const v = this.vector;
     if (v.state !== "playing") return v.position;
-    // Never extrapolate across unsynchronized monotonic performance.now() origins
+    // If monotonic clocks aren't aligned yet, advance cleanly from local receipt time
     if (v.unsyncedClock || (!this.isMaster && !this.clock.synced)) {
-      return v.position;
+      const localElapsed = Math.max(0, (this.nowFn() - (v.receivedAtLocal ?? this.nowFn())) / 1000);
+      return v.position + localElapsed * (v.playbackRate || 1.0);
     }
     const elapsedSec = Math.max(0, (refNow - v.atRefTime) / 1000);
     return v.position + elapsedSec * (v.playbackRate || 1.0);
