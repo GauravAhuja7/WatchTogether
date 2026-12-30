@@ -6,7 +6,15 @@ const SESSION_KEYS = {
   VIDEO_REGISTRY: "videoRegistry",
   PENDING_JOINS: "pendingJoinsByTab",
   ROOM_SESSIONS: "roomSessionsByTab",
+  WINDOW_FULLSCREEN: "windowFullscreenByWindow",
 };
+
+let sessionQueue = Promise.resolve();
+function withSessionLock(fn) {
+  const next = sessionQueue.then(fn, fn);
+  sessionQueue = next.catch(() => {});
+  return next;
+}
 
 function openNativeSidePanelForTab(tab) {
   if (!tab?.id) return;
@@ -101,43 +109,58 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const tabKey = String(tabId);
-  const session = await chrome.storage.session.get([
-    SESSION_KEYS.TARGETS_BY_TAB,
-    SESSION_KEYS.VIDEO_REGISTRY,
-    SESSION_KEYS.ROOM_SESSIONS,
-    SESSION_KEYS.PENDING_JOINS,
-  ]);
+  await withSessionLock(async () => {
+    const tabKey = String(tabId);
+    const session = await chrome.storage.session.get([
+      SESSION_KEYS.TARGETS_BY_TAB,
+      SESSION_KEYS.VIDEO_REGISTRY,
+      SESSION_KEYS.ROOM_SESSIONS,
+      SESSION_KEYS.PENDING_JOINS,
+      SESSION_KEYS.WINDOW_FULLSCREEN,
+    ]);
 
-  const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
-  let regChanged = false;
-  for (const key of Object.keys(registry)) {
-    if (key.startsWith(`${tabId}:`)) {
-      delete registry[key];
-      regChanged = true;
+    const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
+    let regChanged = false;
+    for (const key of Object.keys(registry)) {
+      if (key.startsWith(`${tabId}:`)) {
+        delete registry[key];
+        regChanged = true;
+      }
     }
-  }
 
-  const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-  const hadTarget = Object.prototype.hasOwnProperty.call(targets, tabKey);
-  if (hadTarget) delete targets[tabKey];
+    const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+    const hadTarget = Object.prototype.hasOwnProperty.call(targets, tabKey);
+    if (hadTarget) delete targets[tabKey];
 
-  const roomSessions = session[SESSION_KEYS.ROOM_SESSIONS] || {};
-  const hadRoom = Object.prototype.hasOwnProperty.call(roomSessions, tabKey);
-  if (hadRoom) delete roomSessions[tabKey];
+    const roomSessions = session[SESSION_KEYS.ROOM_SESSIONS] || {};
+    const hadRoom = Object.prototype.hasOwnProperty.call(roomSessions, tabKey);
+    if (hadRoom) delete roomSessions[tabKey];
 
-  const pendingJoins = session[SESSION_KEYS.PENDING_JOINS] || {};
-  const hadPending = Object.prototype.hasOwnProperty.call(pendingJoins, tabKey);
-  if (hadPending) delete pendingJoins[tabKey];
+    const pendingJoins = session[SESSION_KEYS.PENDING_JOINS] || {};
+    const hadPending = Object.prototype.hasOwnProperty.call(pendingJoins, tabKey);
+    if (hadPending) delete pendingJoins[tabKey];
 
-  const updates = {};
-  if (regChanged) updates[SESSION_KEYS.VIDEO_REGISTRY] = registry;
-  if (hadTarget) updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
-  if (hadRoom) updates[SESSION_KEYS.ROOM_SESSIONS] = roomSessions;
-  if (hadPending) updates[SESSION_KEYS.PENDING_JOINS] = pendingJoins;
-  if (Object.keys(updates).length > 0) {
-    await chrome.storage.session.set(updates);
-  }
+    const winFsMap = session[SESSION_KEYS.WINDOW_FULLSCREEN] || {};
+    let winFsChanged = false;
+    for (const [winKey, rec] of Object.entries(winFsMap)) {
+      if (rec && rec.tabId === tabId) {
+        delete winFsMap[winKey];
+        winFsChanged = true;
+        const restore = rec.prevState && rec.prevState !== "minimized" ? rec.prevState : "normal";
+        chrome.windows.update(Number(winKey), { state: restore }).catch(() => {});
+      }
+    }
+
+    const updates = {};
+    if (regChanged) updates[SESSION_KEYS.VIDEO_REGISTRY] = registry;
+    if (hadTarget) updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
+    if (hadRoom) updates[SESSION_KEYS.ROOM_SESSIONS] = roomSessions;
+    if (hadPending) updates[SESSION_KEYS.PENDING_JOINS] = pendingJoins;
+    if (winFsChanged) updates[SESSION_KEYS.WINDOW_FULLSCREEN] = winFsMap;
+    if (Object.keys(updates).length > 0) {
+      await chrome.storage.session.set(updates);
+    }
+  });
 
   chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => {});
   await safeRuntimeSend({ type: "SP_TAB_CLOSED", tabId });
@@ -146,36 +169,38 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (!changeInfo.url) return;
   const tabKey = String(tabId);
-  const session = await chrome.storage.session.get([
-    SESSION_KEYS.TARGETS_BY_TAB,
-    SESSION_KEYS.VIDEO_REGISTRY,
-    SESSION_KEYS.ROOM_SESSIONS,
-  ]);
+  const activeRoom = await withSessionLock(async () => {
+    const session = await chrome.storage.session.get([
+      SESSION_KEYS.TARGETS_BY_TAB,
+      SESSION_KEYS.VIDEO_REGISTRY,
+      SESSION_KEYS.ROOM_SESSIONS,
+    ]);
 
-  const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
-  let regChanged = false;
-  for (const key of Object.keys(registry)) {
-    if (key.startsWith(`${tabId}:`)) {
-      delete registry[key];
-      regChanged = true;
+    const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
+    let regChanged = false;
+    for (const key of Object.keys(registry)) {
+      if (key.startsWith(`${tabId}:`)) {
+        delete registry[key];
+        regChanged = true;
+      }
     }
-  }
 
-  const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-  const tabTarget = targets[tabKey];
-  const updates = {};
-  if (regChanged) updates[SESSION_KEYS.VIDEO_REGISTRY] = registry;
+    const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+    const tabTarget = targets[tabKey];
+    const updates = {};
+    if (regChanged) updates[SESSION_KEYS.VIDEO_REGISTRY] = registry;
 
-  if (tabTarget) {
-    targets[tabKey] = { ...tabTarget, frameId: 0 };
-    updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
-  }
+    if (tabTarget) {
+      targets[tabKey] = { ...tabTarget, frameId: 0 };
+      updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
+    }
 
-  if (Object.keys(updates).length > 0) {
-    await chrome.storage.session.set(updates);
-  }
+    if (Object.keys(updates).length > 0) {
+      await chrome.storage.session.set(updates);
+    }
+    return (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey] || null;
+  });
 
-  const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
   if (activeRoom?.inRoom) {
     await safeRuntimeSend({
       type: "SP_HOST_TAB_NAVIGATED",
@@ -229,18 +254,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     };
 
     const run = async () => {
-      const data = await chrome.storage.session.get([
-        SESSION_KEYS.TARGETS_BY_TAB,
-        SESSION_KEYS.PENDING_JOINS,
-      ]);
-      const targets = data[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      const pendingJoins = data[SESSION_KEYS.PENDING_JOINS] || {};
-      targets[tabKey] = { tabId: senderTabId, frameId: 0, inRoom: true };
-      pendingJoins[tabKey] = pendingJoin;
+      await withSessionLock(async () => {
+        const data = await chrome.storage.session.get([
+          SESSION_KEYS.TARGETS_BY_TAB,
+          SESSION_KEYS.PENDING_JOINS,
+        ]);
+        const targets = data[SESSION_KEYS.TARGETS_BY_TAB] || {};
+        const pendingJoins = data[SESSION_KEYS.PENDING_JOINS] || {};
+        targets[tabKey] = { tabId: senderTabId, frameId: 0, inRoom: true };
+        pendingJoins[tabKey] = pendingJoin;
 
-      await chrome.storage.session.set({
-        [SESSION_KEYS.PENDING_JOINS]: pendingJoins,
-        [SESSION_KEYS.TARGETS_BY_TAB]: targets,
+        await chrome.storage.session.set({
+          [SESSION_KEYS.PENDING_JOINS]: pendingJoins,
+          [SESSION_KEYS.TARGETS_BY_TAB]: targets,
+        });
       });
 
       if (videoUrl) {
@@ -328,83 +355,91 @@ async function handleAsyncMessage(message, sender) {
     case "LAUNCHER_CHECK_AUTO_OPEN": {
       if (tabId === undefined) return { shouldOpen: false };
       const tabKey = String(tabId);
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.PENDING_JOINS,
-        SESSION_KEYS.ROOM_SESSIONS,
-        SESSION_KEYS.TARGETS_BY_TAB,
-      ]);
-      const pending = (session[SESSION_KEYS.PENDING_JOINS] || {})[tabKey];
-      const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
+      return withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.PENDING_JOINS,
+          SESSION_KEYS.ROOM_SESSIONS,
+          SESSION_KEYS.TARGETS_BY_TAB,
+        ]);
+        const pending = (session[SESSION_KEYS.PENDING_JOINS] || {})[tabKey];
+        const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
 
-      if (pending) {
-        return { shouldOpen: true, reason: "pending-join" };
-      }
-      if (activeRoom && activeRoom.inRoom) {
-        // Auto-reopen ONLY within the same tab after in-tab navigation / Episode Follow
-        const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-        targets[tabKey] = { tabId, frameId: 0, inRoom: true };
-        await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
-        return { shouldOpen: true, reason: "active-room" };
-      }
-      return { shouldOpen: false };
+        if (pending) {
+          return { shouldOpen: true, reason: "pending-join" };
+        }
+        if (activeRoom && activeRoom.inRoom) {
+          // Auto-reopen ONLY within the same tab after in-tab navigation / Episode Follow
+          const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+          targets[tabKey] = { tabId, frameId: 0, inRoom: true };
+          await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
+          return { shouldOpen: true, reason: "active-room" };
+        }
+        return { shouldOpen: false };
+      });
     }
 
     case "VIDEO_FOUND":
     case "VIDEO_HEARTBEAT": {
       if (tabId === undefined || windowId === undefined) return { ok: false };
       const tabKey = String(tabId);
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.VIDEO_REGISTRY,
-        SESSION_KEYS.TARGETS_BY_TAB,
-        SESSION_KEYS.ROOM_SESSIONS,
-      ]);
-      const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
-      const key = `${tabId}:${frameId}`;
-      const score = Number(message.videoScore) || 0;
-      registry[key] = {
-        tabId,
-        windowId,
-        frameId,
-        score,
-        url: message.url || sender.tab?.url || "",
-        title: message.title || sender.tab?.title || "",
-        currentTime: message.currentTime ?? 0,
-        duration: message.duration ?? 0,
-        paused: Boolean(message.paused),
-        buffering: Boolean(message.buffering),
-        adPlaying: Boolean(message.adPlaying),
-        updatedAt: Date.now(),
-      };
+      const { shouldEmit, payload } = await withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.VIDEO_REGISTRY,
+          SESSION_KEYS.TARGETS_BY_TAB,
+          SESSION_KEYS.ROOM_SESSIONS,
+        ]);
+        const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
+        const key = `${tabId}:${frameId}`;
+        const score = Number(message.videoScore) || 0;
+        registry[key] = {
+          tabId,
+          windowId,
+          frameId,
+          score,
+          url: message.url || sender.tab?.url || "",
+          title: message.title || sender.tab?.title || "",
+          currentTime: message.currentTime ?? 0,
+          duration: message.duration ?? 0,
+          paused: Boolean(message.paused),
+          buffering: Boolean(message.buffering),
+          adPlaying: Boolean(message.adPlaying),
+          updatedAt: Date.now(),
+        };
 
-      const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      let tabTarget = targets[tabKey];
-      const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
-      const updates = { [SESSION_KEYS.VIDEO_REGISTRY]: registry };
+        const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+        let tabTarget = targets[tabKey];
+        const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
+        const updates = { [SESSION_KEYS.VIDEO_REGISTRY]: registry };
 
-      if (!tabTarget && activeRoom?.inRoom) {
-        tabTarget = { tabId, frameId, inRoom: true };
-        targets[tabKey] = tabTarget;
-        updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
-      } else if (tabTarget) {
-        const currentFrame = tabTarget.frameId ?? 0;
-        const currentEntry = registry[`${tabId}:${currentFrame}`];
-        const currentStale = !currentEntry || Date.now() - currentEntry.updatedAt > 4000;
-        if (currentStale || frameId === currentFrame || score > (currentEntry?.score ?? 0) + 5000) {
-          targets[tabKey] = { ...tabTarget, frameId };
+        if (!tabTarget && activeRoom?.inRoom) {
+          tabTarget = { tabId, frameId, inRoom: true };
+          targets[tabKey] = tabTarget;
           updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
+        } else if (tabTarget) {
+          const currentFrame = tabTarget.frameId ?? 0;
+          const currentEntry = registry[`${tabId}:${currentFrame}`];
+          const currentStale = !currentEntry || Date.now() - currentEntry.updatedAt > 4000;
+          if (currentStale || frameId === currentFrame || score > (currentEntry?.score ?? 0) + 5000) {
+            targets[tabKey] = { ...tabTarget, frameId };
+            updates[SESSION_KEYS.TARGETS_BY_TAB] = targets;
+          }
         }
-      }
 
-      await chrome.storage.session.set(updates);
+        await chrome.storage.session.set(updates);
+        const winningFrame = targets[tabKey]?.frameId ?? 0;
+        return {
+          shouldEmit: Boolean(tabTarget && frameId === winningFrame),
+          payload: registry[key],
+        };
+      });
 
-      const winningFrame = targets[tabKey]?.frameId ?? 0;
-      if (tabTarget && frameId === winningFrame) {
+      if (shouldEmit) {
         await safeRuntimeSend({
           type: message.type === "VIDEO_FOUND" ? "SP_VIDEO_FOUND" : "SP_VIDEO_HEARTBEAT",
           windowId,
           tabId,
           frameId,
-          payload: registry[key],
+          payload,
         });
       }
       return { ok: true };
@@ -413,19 +448,22 @@ async function handleAsyncMessage(message, sender) {
     case "VIDEO_EVENT": {
       if (tabId === undefined || windowId === undefined) return { ok: false };
       const tabKey = String(tabId);
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.TARGETS_BY_TAB,
-        SESSION_KEYS.ROOM_SESSIONS,
-      ]);
-      const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      let tabTarget = targets[tabKey];
-      const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
-      if (!tabTarget && activeRoom?.inRoom) {
-        tabTarget = { tabId, frameId, inRoom: true };
-        targets[tabKey] = tabTarget;
-        await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
-      }
-      if (tabTarget && (tabTarget.frameId ?? 0) === frameId) {
+      const shouldEmit = await withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.TARGETS_BY_TAB,
+          SESSION_KEYS.ROOM_SESSIONS,
+        ]);
+        const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+        let tabTarget = targets[tabKey];
+        const activeRoom = (session[SESSION_KEYS.ROOM_SESSIONS] || {})[tabKey];
+        if (!tabTarget && activeRoom?.inRoom) {
+          tabTarget = { tabId, frameId, inRoom: true };
+          targets[tabKey] = tabTarget;
+          await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
+        }
+        return Boolean(tabTarget && (tabTarget.frameId ?? 0) === frameId);
+      });
+      if (shouldEmit) {
         await safeRuntimeSend({
           type: "SP_VIDEO_EVENT",
           windowId,
@@ -440,16 +478,19 @@ async function handleAsyncMessage(message, sender) {
 
     case "VIDEO_LOST": {
       if (tabId === undefined || windowId === undefined) return { ok: false };
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.VIDEO_REGISTRY,
-        SESSION_KEYS.TARGETS_BY_TAB,
-      ]);
-      const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
-      delete registry[`${tabId}:${frameId}`];
-      await chrome.storage.session.set({ [SESSION_KEYS.VIDEO_REGISTRY]: registry });
+      const shouldEmit = await withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.VIDEO_REGISTRY,
+          SESSION_KEYS.TARGETS_BY_TAB,
+        ]);
+        const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
+        delete registry[`${tabId}:${frameId}`];
+        await chrome.storage.session.set({ [SESSION_KEYS.VIDEO_REGISTRY]: registry });
 
-      const tabTarget = (session[SESSION_KEYS.TARGETS_BY_TAB] || {})[String(tabId)];
-      if (tabTarget && tabTarget.frameId === frameId) {
+        const tabTarget = (session[SESSION_KEYS.TARGETS_BY_TAB] || {})[String(tabId)];
+        return Boolean(tabTarget && tabTarget.frameId === frameId);
+      });
+      if (shouldEmit) {
         await safeRuntimeSend({ type: "SP_VIDEO_LOST", windowId, tabId, frameId });
       }
       return { ok: true };
@@ -481,33 +522,35 @@ async function handleAsyncMessage(message, sender) {
       const targetTabId = await resolveTabId(message.tabId, message.windowId, sender);
       if (targetTabId == null) return { ok: false };
       const tabKey = String(targetTabId);
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.TARGETS_BY_TAB,
-        SESSION_KEYS.ROOM_SESSIONS,
-      ]);
-      const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      const existing = targets[tabKey] || { tabId: targetTabId, frameId: 0 };
-      targets[tabKey] = { ...existing, inRoom: Boolean(message.inRoom) };
+      return withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.TARGETS_BY_TAB,
+          SESSION_KEYS.ROOM_SESSIONS,
+        ]);
+        const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+        const existing = targets[tabKey] || { tabId: targetTabId, frameId: 0 };
+        targets[tabKey] = { ...existing, inRoom: Boolean(message.inRoom) };
 
-      const roomSessions = session[SESSION_KEYS.ROOM_SESSIONS] || {};
-      if (message.inRoom && message.room) {
-        roomSessions[tabKey] = {
-          inRoom: true,
-          tabId: targetTabId,
-          roomId: message.room.roomId,
-          secret: message.room.secret,
-          roomName: message.room.roomName || "",
-          episodeFollow: Boolean(message.room.episodeFollow),
-        };
-      } else if (!message.inRoom) {
-        delete roomSessions[tabKey];
-      }
+        const roomSessions = session[SESSION_KEYS.ROOM_SESSIONS] || {};
+        if (message.inRoom && message.room) {
+          roomSessions[tabKey] = {
+            inRoom: true,
+            tabId: targetTabId,
+            roomId: message.room.roomId,
+            secret: message.room.secret,
+            roomName: message.room.roomName || "",
+            episodeFollow: Boolean(message.room.episodeFollow),
+          };
+        } else if (!message.inRoom) {
+          delete roomSessions[tabKey];
+        }
 
-      await chrome.storage.session.set({
-        [SESSION_KEYS.TARGETS_BY_TAB]: targets,
-        [SESSION_KEYS.ROOM_SESSIONS]: roomSessions,
+        await chrome.storage.session.set({
+          [SESSION_KEYS.TARGETS_BY_TAB]: targets,
+          [SESSION_KEYS.ROOM_SESSIONS]: roomSessions,
+        });
+        return { ok: true };
       });
-      return { ok: true };
     }
 
     case "SP_GET_ACTIVE_ROOM": {
@@ -527,21 +570,24 @@ async function handleAsyncMessage(message, sender) {
       if (!tab) return { ok: false, error: "Tab no longer exists" };
       const effectiveWinId = winId ?? tab.windowId;
       const tabKey = String(targetTabId);
-      const session = await chrome.storage.session.get([
-        SESSION_KEYS.VIDEO_REGISTRY,
-        SESSION_KEYS.TARGETS_BY_TAB,
-      ]);
-      const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
-      const best = findBestFrameForTab(registry, targetTabId);
+      const best = await withSessionLock(async () => {
+        const session = await chrome.storage.session.get([
+          SESSION_KEYS.VIDEO_REGISTRY,
+          SESSION_KEYS.TARGETS_BY_TAB,
+        ]);
+        const registry = session[SESSION_KEYS.VIDEO_REGISTRY] || {};
+        const found = findBestFrameForTab(registry, targetTabId);
 
-      const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
-      const prev = targets[tabKey] || {};
-      targets[tabKey] = {
-        ...prev,
-        tabId: targetTabId,
-        frameId: best.frameId,
-      };
-      await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
+        const targets = session[SESSION_KEYS.TARGETS_BY_TAB] || {};
+        const prev = targets[tabKey] || {};
+        targets[tabKey] = {
+          ...prev,
+          tabId: targetTabId,
+          frameId: found.frameId,
+        };
+        await chrome.storage.session.set({ [SESSION_KEYS.TARGETS_BY_TAB]: targets });
+        return found;
+      });
 
       const res = await safeTabSend(
         targetTabId,
@@ -590,15 +636,17 @@ async function handleAsyncMessage(message, sender) {
       const targetTabId = await resolveTabId(message.tabId, message.windowId, sender);
       if (targetTabId == null) return { ok: true, pendingJoin: null };
       const tabKey = String(targetTabId);
-      const data = await chrome.storage.session.get(SESSION_KEYS.PENDING_JOINS);
-      const pendingJoins = data[SESSION_KEYS.PENDING_JOINS] || {};
-      const pending = pendingJoins[tabKey] || null;
-      if (pending) {
-        delete pendingJoins[tabKey];
-        await chrome.storage.session.set({ [SESSION_KEYS.PENDING_JOINS]: pendingJoins });
-        return { ok: true, pendingJoin: pending };
-      }
-      return { ok: true, pendingJoin: null };
+      return withSessionLock(async () => {
+        const data = await chrome.storage.session.get(SESSION_KEYS.PENDING_JOINS);
+        const pendingJoins = data[SESSION_KEYS.PENDING_JOINS] || {};
+        const pending = pendingJoins[tabKey] || null;
+        if (pending) {
+          delete pendingJoins[tabKey];
+          await chrome.storage.session.set({ [SESSION_KEYS.PENDING_JOINS]: pendingJoins });
+          return { ok: true, pendingJoin: pending };
+        }
+        return { ok: true, pendingJoin: null };
+      });
     }
 
     case "OPEN_URL_IN_TAB": {
@@ -606,6 +654,47 @@ async function handleAsyncMessage(message, sender) {
         await chrome.tabs.update(tabId, { url: message.url, active: true });
       }
       return { ok: true };
+    }
+
+    case "WWM_SET_WINDOW_FULLSCREEN": {
+      const winId = await resolveWindowId(message.windowId, sender);
+      if (winId == null) return { ok: false, error: "No window" };
+      const winKey = String(winId);
+      const fsData = await chrome.storage.session.get(SESSION_KEYS.WINDOW_FULLSCREEN);
+      const winFsMap = fsData[SESSION_KEYS.WINDOW_FULLSCREEN] || {};
+      const win = await chrome.windows.get(winId).catch(() => null);
+      if (!win) return { ok: false, error: "Window not found" };
+
+      if (message.fullscreen) {
+        if (win.state !== "fullscreen") {
+          winFsMap[winKey] = { prevState: win.state || "normal", tabId: tabId ?? null };
+          await chrome.storage.session.set({ [SESSION_KEYS.WINDOW_FULLSCREEN]: winFsMap });
+          await chrome.windows.update(winId, { state: "fullscreen" });
+        } else if (!winFsMap[winKey]) {
+          winFsMap[winKey] = { prevState: "normal", tabId: tabId ?? null };
+          await chrome.storage.session.set({ [SESSION_KEYS.WINDOW_FULLSCREEN]: winFsMap });
+        }
+        return { ok: true, state: "fullscreen" };
+      } else {
+        const rec = winFsMap[winKey];
+        if (rec) {
+          delete winFsMap[winKey];
+          await chrome.storage.session.set({ [SESSION_KEYS.WINDOW_FULLSCREEN]: winFsMap });
+        }
+        if (win.state === "fullscreen") {
+          const restore = rec?.prevState && rec.prevState !== "minimized" ? rec.prevState : "normal";
+          await chrome.windows.update(winId, { state: restore });
+          return { ok: true, state: restore };
+        }
+        return { ok: true, state: win.state };
+      }
+    }
+
+    case "WWM_GET_WINDOW_STATE": {
+      const winId = await resolveWindowId(message.windowId, sender);
+      if (winId == null) return { ok: false };
+      const win = await chrome.windows.get(winId).catch(() => null);
+      return { ok: Boolean(win), state: win?.state || "normal" };
     }
 
     default:

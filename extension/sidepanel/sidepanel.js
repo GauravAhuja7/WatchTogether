@@ -1768,6 +1768,8 @@ function bindEvents() {
 
   await loadSettings();
   await attachActiveTab();
+  els.btnCreateRoom.disabled = false;
+  els.btnJoinRoom.disabled = false;
   postToHost("UI_READY");
 
   const pendingRes = await chrome.runtime

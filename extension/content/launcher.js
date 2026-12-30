@@ -18,8 +18,15 @@
   let uiMode = "closed"; // 'closed' | 'open' | 'minimized'
   let inRoomActive = false;
   let cinemaActive = false;
-  let savedInlineVideoStyle = null;
-  let cinemaTargetVideo = null;
+  let cinemaForFullscreen = false;
+  let windowFullscreenActive = false;
+  let enteredWindowFsAt = 0;
+  let exitingFullscreenNow = false;
+  let handoffInProgress = false;
+  let cinemaTargetEl = null;
+  let cinemaAncestors = [];
+  let cinemaHiddenEls = [];
+  const knownVideoIframes = new WeakMap(); // HTMLIFrameElement -> { score, updatedAt }
 
   const pipCards = new Map(); // 'self' | 'friend' -> { wrap, iframe }
 
@@ -31,7 +38,7 @@
   const host = document.createElement("div");
   host.id = "wwm-ext-root";
   host.style.cssText =
-    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483646;";
+    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483647;";
   const shadow = host.attachShadow({ mode: "open" });
 
   const style = document.createElement("style");
@@ -401,7 +408,7 @@
   const pipLayer = document.createElement("div");
   pipLayer.id = "wwm-pip-host";
   pipLayer.style.cssText =
-    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483645;";
+    "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483647;";
   (document.documentElement || document.body).appendChild(pipLayer);
 
   // Idle pill
@@ -492,7 +499,13 @@
   cinemaBar.type = "button";
   cinemaBar.className = "cinema-bar hidden";
   cinemaBar.textContent = "Exit Cinema Mode (Esc)";
-  cinemaBar.addEventListener("click", () => exitCinemaMode());
+  cinemaBar.addEventListener("click", () => {
+    if (windowFullscreenActive || document.fullscreenElement) {
+      exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+    } else {
+      exitCinemaMode();
+    }
+  });
 
   shadow.append(style, emojiLayer, toastStack, chatToastStack, cinemaBar, miniDock, miniEmojiBar, pill);
   (document.documentElement || document.body).appendChild(host);
@@ -571,6 +584,34 @@
     }
   }
 
+  function containsSourceWindow(win, target) {
+    if (!win || !target) return false;
+    try {
+      if (win === target) return true;
+      for (let i = 0; i < win.length; i++) {
+        if (containsSourceWindow(win[i], target)) return true;
+      }
+    } catch {
+      // Ignore inaccessible cross-origin subframes
+    }
+    return false;
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.data?.channel === "WWM_PLAYER_FRAME" && event.data?.hasVideo) {
+      for (const frame of document.querySelectorAll("iframe")) {
+        if (frame.id === "wwm-sidebar-frame" || frame.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+        if (containsSourceWindow(frame.contentWindow, event.source)) {
+          knownVideoIframes.set(frame, {
+            score: Number(event.data.score) || 0,
+            updatedAt: Date.now(),
+          });
+          break;
+        }
+      }
+    }
+  });
+
   function updateLayoutCss() {
     const parts = [];
     if (uiMode === "open") {
@@ -591,6 +632,8 @@
       `);
     }
     if (cinemaActive) {
+      const targetWidth = uiMode === "open" ? `calc(100vw - ${SIDEBAR_WIDTH}px)` : "100vw";
+      const targetRight = uiMode === "open" ? `${SIDEBAR_WIDTH}px` : "0";
       parts.push(`
         html, body { background: #000 !important; overflow: hidden !important; }
         #masthead-container, #secondary, #comments, #below,
@@ -600,8 +643,58 @@
         #wwm-cinema-backdrop {
           position: fixed !important;
           inset: 0 !important;
+          margin: 0 !important;
           background: #000 !important;
           z-index: 2147483640 !important;
+        }
+        [data-wwm-cinema-ancestor="1"] {
+          position: static !important;
+          transform: none !important;
+          filter: none !important;
+          backdrop-filter: none !important;
+          perspective: none !important;
+          clip-path: none !important;
+          mask: none !important;
+          contain: none !important;
+          will-change: auto !important;
+          isolation: auto !important;
+          opacity: 1 !important;
+          overflow: visible !important;
+          visibility: visible !important;
+          z-index: auto !important;
+        }
+        [data-wwm-cinema-hidden="1"] {
+          visibility: hidden !important;
+          opacity: 0 !important;
+          pointer-events: none !important;
+        }
+        [data-wwm-cinema-target="1"] {
+          position: fixed !important;
+          top: 0 !important;
+          left: 0 !important;
+          right: ${targetRight} !important;
+          bottom: 0 !important;
+          width: ${targetWidth} !important;
+          height: 100vh !important;
+          max-width: none !important;
+          max-height: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          border: 0 !important;
+          background: #000 !important;
+          z-index: 2147483642 !important;
+          visibility: visible !important;
+          opacity: 1 !important;
+          display: block !important;
+          transform: none !important;
+        }
+        video[data-wwm-cinema-target="1"],
+        [data-wwm-cinema-target="1"] > video {
+          width: 100% !important;
+          height: 100% !important;
+          max-width: none !important;
+          max-height: none !important;
+          object-fit: contain !important;
         }
       `);
     }
@@ -627,7 +720,7 @@
       width: ${SIDEBAR_WIDTH}px;
       height: 100vh;
       border: 0;
-      z-index: 2147483644;
+      z-index: 2147483647;
       background: #141416;
       box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
     `;
@@ -647,7 +740,7 @@
         width: ${SIDEBAR_WIDTH}px;
         height: 100vh;
         border: 0;
-        z-index: 2147483644;
+        z-index: 2147483647;
         background: #141416;
         box-shadow: -8px 0 28px rgba(0, 0, 0, 0.45);
         opacity: 1;
@@ -671,7 +764,7 @@
     postCommandToSidebar("HOST_MODE_STATE", {
       uiMode,
       cinemaActive,
-      isFullscreen: Boolean(document.fullscreenElement),
+      isFullscreen: isAnyFullscreen(),
     });
   }
 
@@ -680,12 +773,23 @@
     sidebarIframe.contentWindow.postMessage({ channel: UI_CHANNEL, type, ...extra }, "*");
   }
 
+  function isAnyFullscreen() {
+    return Boolean(document.fullscreenElement || windowFullscreenActive);
+  }
+
+  function emitHostModeState() {
+    postCommandToSidebar("HOST_MODE_STATE", {
+      uiMode,
+      cinemaActive,
+      isFullscreen: isAnyFullscreen(),
+    });
+  }
+
   function openSidebar() {
     if (!isContextValid()) {
       showToast("WatchTogether was reloaded — refresh this page", "Refresh", "#reload");
       return;
     }
-    if (cinemaActive) exitCinemaMode();
     const frame = ensureSidebarIframe();
     if (!frame) return;
     uiMode = "open";
@@ -710,49 +814,237 @@
     else openSidebar();
   }
 
+  async function enterWindowFullscreen() {
+    const res = await safeRuntimeSend({ type: "WWM_SET_WINDOW_FULLSCREEN", fullscreen: true });
+    if (res?.ok) {
+      windowFullscreenActive = true;
+      enteredWindowFsAt = performance.now();
+      cinemaBar.textContent = "Exit Fullscreen (Esc)";
+      emitHostModeState();
+      return true;
+    }
+    return false;
+  }
+
+  async function exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen = false } = {}) {
+    if (exitingFullscreenNow) return;
+    exitingFullscreenNow = true;
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+      if (windowFullscreenActive) {
+        windowFullscreenActive = false;
+        await safeRuntimeSend({ type: "WWM_SET_WINDOW_FULLSCREEN", fullscreen: false });
+      }
+      if (cinemaActive && (!onlyIfCinemaFromFullscreen || cinemaForFullscreen)) {
+        exitCinemaMode();
+      }
+      cinemaForFullscreen = false;
+      emitHostModeState();
+    } finally {
+      exitingFullscreenNow = false;
+    }
+  }
+
   async function toggleFullscreen() {
     try {
-      if (!document.fullscreenElement) {
+      if (!isAnyFullscreen()) {
         if (uiMode === "open") minimizeSidebar();
-        await document.documentElement.requestFullscreen();
+        const enteredCinemaHere = !cinemaActive;
+        if (!cinemaActive) {
+          enterCinemaMode({ forFullscreen: true });
+        } else {
+          cinemaForFullscreen = false;
+        }
+        cinemaForFullscreen = enteredCinemaHere;
+
+        let domFsOk = false;
+        try {
+          await document.documentElement.requestFullscreen();
+          domFsOk = Boolean(document.fullscreenElement);
+        } catch {
+          domFsOk = false;
+        }
+        if (!domFsOk) {
+          await enterWindowFullscreen();
+        }
       } else {
-        await document.exitFullscreen();
+        await exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: true });
       }
     } catch (err) {
       console.warn("[WWM] Fullscreen error:", err?.message || err);
     }
-    postCommandToSidebar("HOST_MODE_STATE", {
-      uiMode,
-      cinemaActive,
-      isFullscreen: Boolean(document.fullscreenElement),
-    });
+    emitHostModeState();
   }
 
-  function findLargestVideo() {
-    let best = null;
-    let bestArea = 0;
-    for (const v of document.querySelectorAll("video")) {
-      const r = v.getBoundingClientRect();
-      const area = r.width * r.height;
-      if (area > bestArea) {
-        bestArea = area;
-        best = v;
+  function isElVisibleForPlayer(el) {
+    if (!el || !document.contains(el)) return false;
+    if (el.closest("[hidden]")) return false;
+    const modals = document.querySelectorAll("dialog:modal");
+    if (modals.length > 0 && !modals[modals.length - 1].contains(el)) {
+      return false;
+    }
+    try {
+      const s = getComputedStyle(el);
+      if (s.display === "none" || s.visibility === "hidden" || parseFloat(s.opacity) === 0) {
+        return false;
       }
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
+  function collectTopVideos(root = document, out = []) {
+    try {
+      for (const v of root.querySelectorAll("video")) out.push(v);
+      for (const el of root.querySelectorAll("*")) {
+        if (el.shadowRoot) collectTopVideos(el.shadowRoot, out);
+      }
+    } catch {
+      // Ignore inaccessible shadow roots
+    }
+    return out;
+  }
+
+  function findPlayerWrapperForVideo(video) {
+    if (!video || !document.contains(video)) return video;
+    const ytPlayer = video.closest("#movie_player, .html5-video-player, ytd-player, #player");
+    if (ytPlayer) return ytPlayer;
+
+    const vr = video.getBoundingClientRect();
+    let best = video;
+    let cur = video.parentElement;
+    for (let depth = 0; depth < 6 && cur && cur !== document.body && cur !== document.documentElement; depth++) {
+      if (/^(BODY|HTML|MAIN|ARTICLE)$/i.test(cur.tagName)) break;
+      const cr = cur.getBoundingClientRect();
+      const tight =
+        cr.width >= vr.width * 0.92 &&
+        cr.height >= vr.height * 0.92 &&
+        cr.width <= Math.max(vr.width * 1.35, vr.width + 64) &&
+        cr.height <= Math.max(vr.height * 1.5, vr.height + 110);
+      if (tight) {
+        const cls = `${cur.id || ""} ${typeof cur.className === "string" ? cur.className : ""}`;
+        const hasPlayerCue =
+          /player|video|plyr|vjs|jw|artplayer|dplayer|shaka|media/i.test(cls) ||
+          Boolean(cur.querySelector("button, [role='button'], [role='slider'], input[type='range']"));
+        if (hasPlayerCue) best = cur;
+      } else {
+        break;
+      }
+      cur = cur.parentElement;
     }
     return best;
   }
 
-  function enterCinemaMode() {
-    if (cinemaActive) return;
+  function looksLikeNonPlayerIframe(frame) {
+    const meta = `${frame.id || ""} ${frame.className || ""} ${frame.src || ""}`.toLowerCase();
+    return /doubleclick|googlesyndication|adservice|analytics|recaptcha|turnstile|hcaptcha|chat|comment|disqus|facebook|twitter/.test(
+      meta
+    );
+  }
+
+  function findBestPlayerTarget() {
+    // Ask embedded frames for a fresh video beacon in case user hasn't started playback yet
+    for (const f of document.querySelectorAll("iframe")) {
+      if (f.id === "wwm-sidebar-frame" || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+      try {
+        f.contentWindow?.postMessage({ channel: "WWM_DISCOVER_PLAYER_FRAME" }, "*");
+      } catch {
+        // Ignore
+      }
+    }
+
+    let bestTopVideo = null;
+    let bestTopScore = 0;
+    for (const v of collectTopVideos()) {
+      if (!isElVisibleForPlayer(v)) continue;
+      const r = v.getBoundingClientRect();
+      const area = Math.max(0, r.width) * Math.max(0, r.height);
+      if (area < 12000 && v.readyState < 1) continue;
+      let score = area;
+      if (Number.isFinite(v.duration) && v.duration > 60) score += 60000;
+      if (!v.paused) score += 50000;
+      if (v.readyState >= 2) score += 15000;
+      if (score > bestTopScore) {
+        bestTopScore = score;
+        bestTopVideo = v;
+      }
+    }
+
+    let bestIframe = null;
+    let bestIframeScore = 0;
+    const now = Date.now();
+    for (const f of document.querySelectorAll("iframe")) {
+      if (f.id === "wwm-sidebar-frame" || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+      if (!isElVisibleForPlayer(f) || looksLikeNonPlayerIframe(f)) continue;
+      const r = f.getBoundingClientRect();
+      if (r.width < 220 || r.height < 130) continue;
+      let score = r.width * r.height;
+      const beacon = knownVideoIframes.get(f);
+      if (beacon && now - beacon.updatedAt < 10_000) {
+        score += 1_000_000 + Math.min(500_000, beacon.score || 0);
+      }
+      const allowAttr = (f.getAttribute("allow") || "").toLowerCase();
+      if (f.hasAttribute("allowfullscreen") || allowAttr.includes("fullscreen") || allowAttr.includes("autoplay")) {
+        score += 150_000;
+      }
+      if (score > bestIframeScore) {
+        bestIframeScore = score;
+        bestIframe = f;
+      }
+    }
+
+    if (bestTopVideo && bestTopScore >= bestIframeScore) {
+      return findPlayerWrapperForVideo(bestTopVideo);
+    }
+    if (bestIframe) return bestIframe;
+    return bestTopVideo ? findPlayerWrapperForVideo(bestTopVideo) : null;
+  }
+
+  function clearCinemaMarks() {
+    if (cinemaTargetEl) {
+      cinemaTargetEl.removeAttribute("data-wwm-cinema-target");
+      cinemaTargetEl = null;
+    }
+    for (const anc of cinemaAncestors) {
+      anc.removeAttribute("data-wwm-cinema-ancestor");
+    }
+    cinemaAncestors = [];
+    for (const hiddenEl of cinemaHiddenEls) {
+      hiddenEl.removeAttribute("data-wwm-cinema-hidden");
+    }
+    cinemaHiddenEls = [];
+  }
+
+  function hideNonPlayerSiblings(target) {
+    const keepIds = new Set(["wwm-cinema-backdrop", "wwm-ext-root", "wwm-pip-host", "wwm-sidebar-frame"]);
+    const containers = [document.body, ...cinemaAncestors].filter(Boolean);
+    for (const parent of containers) {
+      for (const child of parent.children) {
+        if (keepIds.has(child.id)) continue;
+        if (target && (child === target || child.contains(target))) continue;
+        if (child.tagName === "STYLE" || child.tagName === "SCRIPT" || child.tagName === "LINK") continue;
+        child.setAttribute("data-wwm-cinema-hidden", "1");
+        cinemaHiddenEls.push(child);
+      }
+    }
+  }
+
+  function enterCinemaMode({ targetOverride = null, forFullscreen = false } = {}) {
+    if (cinemaActive && !targetOverride) return;
+    if (cinemaActive) clearCinemaMarks();
     cinemaActive = true;
+    cinemaForFullscreen = Boolean(forFullscreen);
     if (uiMode === "open") minimizeSidebar();
 
     let backdrop = document.getElementById("wwm-cinema-backdrop");
     if (!backdrop) {
       backdrop = document.createElement("div");
       backdrop.id = "wwm-cinema-backdrop";
-      document.body.appendChild(backdrop);
     }
+    mountIntoContainer(getTopLayerContainer(), backdrop);
 
     const ytTheaterBtn = document.querySelector(".ytp-size-button");
     const ytPlayer = document.querySelector("#movie_player");
@@ -760,44 +1052,52 @@
       try { ytTheaterBtn.click(); } catch {}
     }
 
-    const vid = findLargestVideo();
-    if (vid && !ytPlayer) {
-      cinemaTargetVideo = vid;
-      savedInlineVideoStyle = vid.style.cssText;
-      vid.style.cssText =
-        "position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; object-fit: contain !important; z-index: 2147483642 !important; background: #000 !important;";
-    } else if (ytPlayer) {
-      const wrap = document.querySelector("#player, ytd-player");
-      if (wrap) {
-        cinemaTargetVideo = wrap;
-        savedInlineVideoStyle = wrap.style.cssText;
-        wrap.style.cssText =
-          "position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; z-index: 2147483642 !important; background: #000 !important;";
+    const target = targetOverride || findBestPlayerTarget();
+    if (target && target !== document.body && target !== document.documentElement) {
+      cinemaTargetEl = target;
+      target.setAttribute("data-wwm-cinema-target", "1");
+      let cur = target.parentElement;
+      while (cur && cur !== document.documentElement) {
+        if (cur !== document.body) {
+          cur.setAttribute("data-wwm-cinema-ancestor", "1");
+          cinemaAncestors.push(cur);
+        }
+        cur = cur.parentElement;
       }
+      hideNonPlayerSiblings(target);
     }
 
+    cinemaBar.textContent = windowFullscreenActive
+      ? "Exit Fullscreen (Esc)"
+      : "Exit Cinema Mode (Esc)";
     cinemaBar.classList.remove("hidden");
+    syncTopLayerHosts();
     updateLayoutCss();
-    postCommandToSidebar("HOST_MODE_STATE", { uiMode, cinemaActive, isFullscreen: Boolean(document.fullscreenElement) });
+    emitHostModeState();
   }
 
   function exitCinemaMode() {
     if (!cinemaActive) return;
     cinemaActive = false;
+    cinemaForFullscreen = false;
     document.getElementById("wwm-cinema-backdrop")?.remove();
-    if (cinemaTargetVideo) {
-      cinemaTargetVideo.style.cssText = savedInlineVideoStyle || "";
-      cinemaTargetVideo = null;
-      savedInlineVideoStyle = null;
-    }
+    clearCinemaMarks();
+    cinemaBar.textContent = "Exit Cinema Mode (Esc)";
     cinemaBar.classList.add("hidden");
     updateLayoutCss();
-    postCommandToSidebar("HOST_MODE_STATE", { uiMode, cinemaActive, isFullscreen: Boolean(document.fullscreenElement) });
+    emitHostModeState();
   }
 
   function toggleCinemaMode() {
-    if (cinemaActive) exitCinemaMode();
-    else enterCinemaMode();
+    if (cinemaActive) {
+      if (windowFullscreenActive || document.fullscreenElement) {
+        exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+      } else {
+        exitCinemaMode();
+      }
+    } else {
+      enterCinemaMode({ forFullscreen: false });
+    }
   }
 
   // Independent Draggable & Resizable PiP Card management ('self' & 'friend')
@@ -831,7 +1131,7 @@
       border: 1px solid rgba(255, 255, 255, 0.16);
       box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
       user-select: none;
-      z-index: 2147483646;
+      z-index: 2147483647;
       display: block;
     `;
 
@@ -961,16 +1261,29 @@
   }
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && cinemaActive) exitCinemaMode();
+    if (e.key === "Escape") {
+      if (windowFullscreenActive) {
+        exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: true });
+      } else if (cinemaActive) {
+        exitCinemaMode();
+      }
+    }
   });
 
-  // Reparent PiP & Shadow hosts inside active top-layer containers:
-  // 1) document.fullscreenElement (e.g. YouTube 'f' fullscreen)
+  // Reparent PiP & Shadow hosts inside active renderable top-layer containers:
+  // 1) document.fullscreenElement ONLY when it is a container (NOT IFRAME/VIDEO/EMBED/OBJECT, which never render children)
   // 2) top-most open <dialog:modal> (e.g. 1waves.gd's #streaming modal via .showModal())
   // Uses atomic moveBefore() when available so existing state isn't interrupted.
+  const NON_CONTAINER_FS_TAGS = new Set(["IFRAME", "VIDEO", "OBJECT", "EMBED"]);
+
   function getTopLayerContainer() {
     const fsEl = document.fullscreenElement;
-    if (fsEl && fsEl !== document.documentElement && fsEl.nodeType === 1) {
+    if (
+      fsEl &&
+      fsEl !== document.documentElement &&
+      fsEl.nodeType === 1 &&
+      !NON_CONTAINER_FS_TAGS.has(fsEl.tagName)
+    ) {
       return fsEl;
     }
     const modals = document.querySelectorAll("dialog:modal");
@@ -996,9 +1309,12 @@
 
   function syncTopLayerHosts() {
     const container = getTopLayerContainer();
+    const backdrop = document.getElementById("wwm-cinema-backdrop");
+    if (backdrop) mountIntoContainer(container, backdrop);
+    // Keep paint order at equal max z-index: backdrop < sidebar < PiP faces < launcher/dock/toasts
+    if (sidebarIframe) mountIntoContainer(container, sidebarIframe);
     mountIntoContainer(container, pipLayer);
     mountIntoContainer(container, host);
-    if (sidebarIframe) mountIntoContainer(container, sidebarIframe);
   }
 
   let topLayerSyncScheduled = false;
@@ -1041,13 +1357,69 @@
   });
   syncTopLayerHosts();
 
-  document.addEventListener("fullscreenchange", () => {
+  let windowFsResizeTimer = null;
+  window.addEventListener("resize", () => {
+    if (!windowFullscreenActive || performance.now() - enteredWindowFsAt < 1200) return;
+    clearTimeout(windowFsResizeTimer);
+    windowFsResizeTimer = setTimeout(async () => {
+      if (!windowFullscreenActive) return;
+      const res = await safeRuntimeSend({ type: "WWM_GET_WINDOW_STATE" });
+      if (res?.ok && res.state !== "fullscreen") {
+        windowFullscreenActive = false;
+        if (cinemaActive && cinemaForFullscreen) exitCinemaMode();
+        emitHostModeState();
+      }
+    }, 220);
+  });
+
+  document.addEventListener("fullscreenchange", async () => {
+    const fsEl = document.fullscreenElement;
+    if (
+      fsEl &&
+      NON_CONTAINER_FS_TAGS.has(fsEl.tagName) &&
+      (inRoomActive || uiMode !== "closed")
+    ) {
+      // Player inside an <iframe> or bare <video> entered restricted solo fullscreen where Chrome cannot render overlays.
+      // Automatically hand off to edge-to-edge Theater + Window Fullscreen so faces, dock & sidebar stay visible!
+      if (fsEl.tagName === "IFRAME") {
+        knownVideoIframes.set(fsEl, { score: 2_000_000, updatedAt: Date.now() });
+      }
+      const alreadySameFs =
+        windowFullscreenActive &&
+        performance.now() - enteredWindowFsAt > 700 &&
+        cinemaTargetEl &&
+        (fsEl === cinemaTargetEl || cinemaTargetEl.contains(fsEl) || fsEl.contains(cinemaTargetEl));
+
+      if (alreadySameFs) {
+        await exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: true });
+        return;
+      }
+
+      const promoted =
+        fsEl.tagName === "VIDEO" ? findPlayerWrapperForVideo(fsEl) || fsEl : fsEl;
+      handoffInProgress = true;
+      try {
+        await document.exitFullscreen().catch(() => {});
+        enterCinemaMode({ targetOverride: promoted, forFullscreen: true });
+        await enterWindowFullscreen();
+      } finally {
+        handoffInProgress = false;
+      }
+      return;
+    }
+
+    if (
+      !fsEl &&
+      !windowFullscreenActive &&
+      !handoffInProgress &&
+      cinemaActive &&
+      cinemaForFullscreen &&
+      !exitingFullscreenNow
+    ) {
+      exitCinemaMode();
+    }
     syncTopLayerHosts();
-    postCommandToSidebar("HOST_MODE_STATE", {
-      uiMode,
-      cinemaActive,
-      isFullscreen: Boolean(document.fullscreenElement),
-    });
+    emitHostModeState();
   });
 
   window.addEventListener("message", (event) => {
@@ -1078,13 +1450,21 @@
     } else if (msg.type === "UI_TOGGLE_CINEMA") {
       toggleCinemaMode();
     } else if (msg.type === "UI_EXIT_CINEMA") {
-      exitCinemaMode();
+      if (windowFullscreenActive || document.fullscreenElement) {
+        exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+      } else {
+        exitCinemaMode();
+      }
     } else if (msg.type === "UI_ROOM_STATE") {
       inRoomActive = Boolean(msg.inRoom);
       if (!inRoomActive) {
         closePipCard("self", false);
         closePipCard("friend", false);
-        if (cinemaActive) exitCinemaMode();
+        if (windowFullscreenActive || document.fullscreenElement) {
+          exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+        } else if (cinemaActive) {
+          exitCinemaMode();
+        }
       }
       syncControlsVisibility();
     } else if (msg.type === "UI_SET_PIP") {

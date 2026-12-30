@@ -420,6 +420,24 @@
     );
 
     safeSend({ type: "VIDEO_FOUND", ...getSnapshot() });
+    notifyTopPlayerFrame();
+  }
+
+  function notifyTopPlayerFrame() {
+    if (window === window.top) return;
+    try {
+      window.top.postMessage(
+        {
+          channel: "WWM_PLAYER_FRAME",
+          hasVideo: Boolean(activeVideo),
+          score: activeScore,
+          playing: Boolean(activeVideo && !activeVideo.paused),
+        },
+        "*"
+      );
+    } catch {
+      // Ignore restricted top frame
+    }
   }
 
   function scanAndAttach() {
@@ -585,6 +603,13 @@
     return false;
   });
 
+  window.addEventListener("message", (event) => {
+    if (event.data?.channel === "WWM_DISCOVER_PLAYER_FRAME" && activeVideo) {
+      notifyTopPlayerFrame();
+      return;
+    }
+  });
+
   // Periodic lightweight scan + heartbeat
   const observer = new MutationObserver(() => {
     scanAndAttach();
@@ -603,6 +628,7 @@
       if (now - lastHeartbeatAt >= 480) {
         lastHeartbeatAt = now;
         safeSend({ type: "VIDEO_HEARTBEAT", ...getSnapshot() });
+        notifyTopPlayerFrame();
       }
     }
   }, 500);
