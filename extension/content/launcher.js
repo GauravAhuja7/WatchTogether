@@ -295,12 +295,109 @@
       font-weight: 600;
       cursor: pointer;
     }
+
+    /* Bottom-right incoming chat notifications */
+    .chat-toast-stack {
+      position: fixed;
+      right: 18px;
+      bottom: 22px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 8px;
+      pointer-events: none;
+      transition: right 0.18s ease;
+    }
+    .chat-toast {
+      pointer-events: auto;
+      width: min(300px, calc(100vw - 40px));
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: 13px;
+      background: rgba(18, 20, 26, 0.94);
+      color: #f9fafb;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.48);
+      backdrop-filter: blur(12px);
+      cursor: pointer;
+      animation: wwm-chat-pop 0.18s ease-out;
+    }
+    .chat-toast:hover {
+      border-color: rgba(239, 68, 68, 0.55);
+      background: rgba(24, 27, 35, 0.97);
+    }
+    .chat-toast-avatar {
+      width: 28px;
+      height: 28px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: linear-gradient(135deg, #f43f5e, #ef4444);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 700;
+      display: grid;
+      place-items: center;
+      margin-top: 1px;
+    }
+    .chat-toast-body {
+      flex: 1;
+      min-width: 0;
+    }
+    .chat-toast-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 2px;
+    }
+    .chat-toast-author {
+      font-size: 12px;
+      font-weight: 700;
+      color: #fff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .chat-toast-hint {
+      font-size: 10.5px;
+      color: #9ca3af;
+      flex-shrink: 0;
+    }
+    .chat-toast-text {
+      font-size: 12.5px;
+      line-height: 1.35;
+      color: #d1d5db;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .chat-toast-close {
+      border: 0;
+      background: transparent;
+      color: #9ca3af;
+      font-size: 13px;
+      line-height: 1;
+      padding: 2px 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .chat-toast-close:hover { color: #fff; }
+    @keyframes wwm-chat-pop {
+      from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.96); }
+      to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+    }
   `;
 
   const emojiLayer = document.createElement("div");
   emojiLayer.className = "emoji-layer";
   const toastStack = document.createElement("div");
   toastStack.className = "toast-stack";
+  const chatToastStack = document.createElement("div");
+  chatToastStack.className = "chat-toast-stack";
   const pipLayer = document.createElement("div");
   pipLayer.id = "wwm-pip-host";
   pipLayer.style.cssText =
@@ -397,7 +494,7 @@
   cinemaBar.textContent = "Exit Cinema Mode (Esc)";
   cinemaBar.addEventListener("click", () => exitCinemaMode());
 
-  shadow.append(style, emojiLayer, toastStack, cinemaBar, miniDock, miniEmojiBar, pill);
+  shadow.append(style, emojiLayer, toastStack, chatToastStack, cinemaBar, miniDock, miniEmojiBar, pill);
   (document.documentElement || document.body).appendChild(host);
 
   function isContextValid() {
@@ -465,6 +562,13 @@
       "hidden",
       uiMode === "open" || isMiniInRoom || !showLauncherPref
     );
+    if (uiMode === "open") {
+      chatToastStack.style.right = `${SIDEBAR_WIDTH + 16}px`;
+    } else if (isMiniInRoom) {
+      chatToastStack.style.right = "72px";
+    } else {
+      chatToastStack.style.right = "18px";
+    }
   }
 
   function updateLayoutCss() {
@@ -989,6 +1093,71 @@
     setTimeout(() => toast.remove(), actionUrl ? 9000 : 3000);
   }
 
+  function showChatNotification({ author = "Friend", text = "" }) {
+    const cleanAuthor = String(author || "Friend").trim().slice(0, 48) || "Friend";
+    const cleanText = String(text || "").trim();
+    if (!cleanText) return;
+
+    while (chatToastStack.children.length >= 3) {
+      chatToastStack.firstElementChild?.remove();
+    }
+
+    const card = document.createElement("div");
+    card.className = "chat-toast";
+    card.title = "Click to open Chat";
+
+    const avatar = document.createElement("div");
+    avatar.className = "chat-toast-avatar";
+    avatar.textContent = cleanAuthor[0].toUpperCase();
+
+    const body = document.createElement("div");
+    body.className = "chat-toast-body";
+
+    const head = document.createElement("div");
+    head.className = "chat-toast-head";
+    const nameEl = document.createElement("span");
+    nameEl.className = "chat-toast-author";
+    nameEl.textContent = cleanAuthor;
+    const hintEl = document.createElement("span");
+    hintEl.className = "chat-toast-hint";
+    hintEl.textContent = "Message";
+    head.append(nameEl, hintEl);
+
+    const msgEl = document.createElement("div");
+    msgEl.className = "chat-toast-text";
+    msgEl.textContent = cleanText;
+    body.append(head, msgEl);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "chat-toast-close";
+    closeBtn.textContent = "✕";
+    closeBtn.setAttribute("aria-label", "Dismiss notification");
+
+    card.append(avatar, body, closeBtn);
+    chatToastStack.appendChild(card);
+
+    let dismissTimer = setTimeout(() => card.remove(), 4500);
+    card.addEventListener("mouseenter", () => clearTimeout(dismissTimer));
+    card.addEventListener("mouseleave", () => {
+      clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => card.remove(), 2200);
+    });
+
+    closeBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      clearTimeout(dismissTimer);
+      card.remove();
+    });
+
+    card.addEventListener("click", () => {
+      clearTimeout(dismissTimer);
+      card.remove();
+      openSidebar();
+      postCommandToSidebar("HOST_OPEN_CHAT");
+    });
+  }
+
   if (isContextValid()) {
     try {
       chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -1010,6 +1179,11 @@
         }
         if (message.type === "WWM_SHOW_TOAST") {
           showToast(message.text, message.actionLabel, message.actionUrl);
+          sendResponse({ ok: true });
+          return false;
+        }
+        if (message.type === "WWM_CHAT_NOTIFY") {
+          showChatNotification({ author: message.author, text: message.text });
           sendResponse({ ok: true });
           return false;
         }

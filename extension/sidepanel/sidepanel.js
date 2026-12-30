@@ -469,6 +469,17 @@ async function emojiOnTab(emoji) {
     .catch(() => {});
 }
 
+async function chatToastOnTab(author, text) {
+  await chrome.runtime
+    .sendMessage({
+      type: "SP_SEND_TO_TOP_FRAME",
+      windowId: myWindowId,
+      tabId: myTabId,
+      payload: { type: "WWM_CHAT_NOTIFY", author, text },
+    })
+    .catch(() => {});
+}
+
 async function loadSettings() {
   const data = await chrome.storage.local.get("wwmSettings");
   settings = { ...DEFAULT_CONFIG, ...(data.wwmSettings || {}) };
@@ -878,8 +889,9 @@ async function handleSyncMessage(msg) {
     }
 
     case "CHAT": {
+      const displayAuthor = !msg.author || msg.author === "You" ? remoteName() : msg.author;
       appendChatMessage({
-        author: !msg.author || msg.author === "You" ? remoteName() : msg.author,
+        author: displayAuthor,
         text: msg.text || "",
         ts: msg.ts || Date.now(),
         self: false,
@@ -888,6 +900,9 @@ async function handleSyncMessage(msg) {
         unreadChat++;
         els.chatUnread.textContent = String(unreadChat);
         els.chatUnread.classList.remove("hidden");
+      }
+      if (activeTabName !== "chat" || hostUiMode !== "open" || !isOverlayMode) {
+        chatToastOnTab(displayAuthor, msg.text || "");
       }
       break;
     }
@@ -930,6 +945,7 @@ async function handleSyncMessage(msg) {
 }
 
 let hostOverlayAck = false;
+let hostUiMode = "open";
 
 // Overlay host messages (mode changes, mini-dock shortcuts, PiP card lifecycle)
 window.addEventListener("message", (event) => {
@@ -938,6 +954,7 @@ window.addEventListener("message", (event) => {
 
   if (msg.type === "HOST_MODE_STATE") {
     hostOverlayAck = true;
+    if (msg.uiMode) hostUiMode = msg.uiMode;
     els.btnFullscreen.classList.toggle("active", Boolean(msg.isFullscreen));
     els.btnCinema.classList.toggle("active", Boolean(msg.cinemaActive));
   } else if (msg.type === "PIP_CARD_READY") {
