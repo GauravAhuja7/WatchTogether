@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "WatchTogether — 2-Person Watch Party",
-  "version": "1.1.0",
-  "description": "Synchronized 2-person watch party on any website with WebRTC voice/video, auto-ducking audio, ad-pause sync, chat, and cinema/fullscreen modes.",
+  "name": "WatchTogether",
+  "version": "1.2.0",
+  "description": "Sync videos with a friend on any website — live voice/video PiPs, chat alerts & Cinema mode.",
   "icons": {
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",

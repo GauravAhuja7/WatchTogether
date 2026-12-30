@@ -10,6 +10,17 @@
   if (window !== window.top) return;
   window.__wwmLauncherLoaded = true;
 
+  // Clean up any orphaned WatchTogether nodes from an earlier extension reload on the same tab
+  for (const staleId of [
+    "wwm-ext-root",
+    "wwm-pip-host",
+    "wwm-sidebar-frame",
+    "wwm-cinema-backdrop",
+    "wwm-page-layout-style",
+  ]) {
+    document.getElementById(staleId)?.remove();
+  }
+
   const isInvitePage = Boolean(document.querySelector('meta[name="watchtogether-invite"]'));
   const UI_CHANNEL = "WWM_OVERLAY_UI";
   const SIDEBAR_WIDTH = 344;
@@ -46,7 +57,7 @@
     :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .hidden { display: none !important; }
 
-    /* Idle edge launcher pill */
+    /* Idle edge launcher pill — crisp coral-crimson badge visible on both dark players & light pages */
     .pill {
       position: fixed;
       right: 0;
@@ -55,30 +66,34 @@
       pointer-events: auto;
       display: flex;
       align-items: center;
-      gap: 6px;
-      padding: 9px 10px 9px 11px;
-      background: rgba(19, 21, 26, 0.9);
-      color: #f9fafb;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      gap: 7px;
+      padding: 8px 10px 8px 11px;
+      background: linear-gradient(135deg, #ff3b5c, #e11d48);
+      color: #ffffff;
+      border: 1.5px solid rgba(255, 255, 255, 0.34);
       border-right: none;
-      border-radius: 12px 0 0 12px;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
-      backdrop-filter: blur(10px);
+      border-radius: 14px 0 0 14px;
+      box-shadow: 0 8px 24px rgba(225, 29, 72, 0.45), 0 2px 8px rgba(0, 0, 0, 0.4);
       cursor: pointer;
       user-select: none;
-      opacity: 0.78;
+      opacity: 0.94;
       font-size: 12px;
-      font-weight: 600;
+      font-weight: 700;
       line-height: 1;
+      transition: opacity 0.16s ease, padding 0.18s ease, transform 0.18s ease;
     }
-    .pill:hover { opacity: 1; background: rgba(24, 27, 34, 0.98); }
-    .dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #f43f5e;
-      box-shadow: 0 0 8px rgba(244, 63, 94, 0.8);
+    .pill:hover {
+      opacity: 1;
+      padding-right: 12px;
+      box-shadow: 0 10px 28px rgba(244, 63, 94, 0.6), 0 2px 10px rgba(0, 0, 0, 0.5);
+    }
+    .pill-icon {
+      width: 16px;
+      height: 16px;
       flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25));
     }
     .label {
       max-width: 0;
@@ -133,8 +148,8 @@
     /* Minimized bottom-right floating emoji bar */
     .mini-emoji-bar {
       position: fixed;
-      right: 14px;
-      bottom: 18px;
+      right: 16px;
+      bottom: 72px;
       pointer-events: auto;
       display: flex;
       align-items: center;
@@ -416,12 +431,14 @@
   pill.type = "button";
   pill.className = isInvitePage ? "pill hidden" : "pill";
   pill.title = "Open WatchTogether (Alt+Shift+W)";
-  const dot = document.createElement("span");
-  dot.className = "dot";
+  const pillIcon = document.createElement("span");
+  pillIcon.className = "pill-icon";
+  pillIcon.innerHTML =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" fill="currentColor"/><polygon points="10.2,8.4 15.6,11.6 10.2,14.8" fill="#e11d48"/></svg>';
   const label = document.createElement("span");
   label.className = "label";
   label.textContent = "WatchTogether";
-  pill.append(dot, label);
+  pill.append(pillIcon, label);
 
   // Minimized vertical dock
   const miniDock = document.createElement("div");
@@ -613,7 +630,18 @@
   });
 
   function updateLayoutCss() {
-    const parts = [];
+    const parts = [`
+      dialog:modal:has(> #wwm-ext-root) {
+        animation: none !important;
+        transition: none !important;
+        transform: none !important;
+        filter: none !important;
+        perspective: none !important;
+        contain: none !important;
+        container-type: normal !important;
+        will-change: auto !important;
+      }
+    `];
     if (uiMode === "open") {
       parts.push(`
         html {
@@ -623,10 +651,18 @@
           overflow-x: hidden !important;
         }
         dialog:modal {
+          top: 0 !important;
+          left: 0 !important;
           max-width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
           width: calc(100vw - ${SIDEBAR_WIDTH}px) !important;
+          max-height: 100vh !important;
           margin-left: 0 !important;
           margin-right: ${SIDEBAR_WIDTH}px !important;
+          transform: none !important;
+          filter: none !important;
+          contain: none !important;
+          perspective: none !important;
+          will-change: auto !important;
           box-sizing: border-box !important;
         }
       `);
@@ -635,7 +671,19 @@
       const targetWidth = uiMode === "open" ? `calc(100vw - ${SIDEBAR_WIDTH}px)` : "100vw";
       const targetRight = uiMode === "open" ? `${SIDEBAR_WIDTH}px` : "0";
       parts.push(`
-        html, body { background: #000 !important; overflow: hidden !important; }
+        html, body {
+          background: #000 !important;
+          overflow: hidden !important;
+          transform: none !important;
+          filter: none !important;
+          perspective: none !important;
+          clip-path: none !important;
+          mask: none !important;
+          contain: none !important;
+          will-change: auto !important;
+          isolation: auto !important;
+          z-index: auto !important;
+        }
         #masthead-container, #secondary, #comments, #below,
         ytd-watch-next-secondary-results-renderer, ytd-comments {
           display: none !important;
@@ -645,10 +693,24 @@
           inset: 0 !important;
           margin: 0 !important;
           background: #000 !important;
-          z-index: 2147483640 !important;
+          z-index: 0 !important;
+        }
+        [data-wwm-cinema-ancestor="1"]:not(dialog) {
+          position: static !important;
+        }
+        dialog[data-wwm-cinema-ancestor="1"] {
+          position: fixed !important;
+          inset: 0 !important;
+          width: 100% !important;
+          height: 100% !important;
+          max-width: none !important;
+          max-height: none !important;
+          margin: 0 !important;
+          padding: 0 !important;
         }
         [data-wwm-cinema-ancestor="1"] {
-          position: static !important;
+          animation: none !important;
+          transition: none !important;
           transform: none !important;
           filter: none !important;
           backdrop-filter: none !important;
@@ -910,7 +972,7 @@
 
   function findPlayerWrapperForVideo(video) {
     if (!video || !document.contains(video)) return video;
-    const ytPlayer = video.closest("#movie_player, .html5-video-player, ytd-player, #player");
+    const ytPlayer = video.closest("#movie_player, .html5-video-player");
     if (ytPlayer) return ytPlayer;
 
     const vr = video.getBoundingClientRect();
@@ -1044,7 +1106,10 @@
       backdrop = document.createElement("div");
       backdrop.id = "wwm-cinema-backdrop";
     }
-    mountIntoContainer(getTopLayerContainer(), backdrop);
+    const topContainer = getTopLayerContainer();
+    if (backdrop.parentElement !== topContainer || topContainer.firstElementChild !== backdrop) {
+      topContainer.insertBefore(backdrop, topContainer.firstChild);
+    }
 
     const ytTheaterBtn = document.querySelector(".ytp-size-button");
     const ytPlayer = document.querySelector("#movie_player");
@@ -1058,10 +1123,8 @@
       target.setAttribute("data-wwm-cinema-target", "1");
       let cur = target.parentElement;
       while (cur && cur !== document.documentElement) {
-        if (cur !== document.body) {
-          cur.setAttribute("data-wwm-cinema-ancestor", "1");
-          cinemaAncestors.push(cur);
-        }
+        cur.setAttribute("data-wwm-cinema-ancestor", "1");
+        cinemaAncestors.push(cur);
         cur = cur.parentElement;
       }
       hideNonPlayerSiblings(target);
@@ -1310,8 +1373,18 @@
   function syncTopLayerHosts() {
     const container = getTopLayerContainer();
     const backdrop = document.getElementById("wwm-cinema-backdrop");
-    if (backdrop) mountIntoContainer(container, backdrop);
-    // Keep paint order at equal max z-index: backdrop < sidebar < PiP faces < launcher/dock/toasts
+    if (backdrop && (backdrop.parentElement !== container || container.firstElementChild !== backdrop)) {
+      if (typeof container.moveBefore === "function" && document.contains(backdrop)) {
+        try {
+          container.moveBefore(backdrop, container.firstChild);
+        } catch {
+          container.insertBefore(backdrop, container.firstChild);
+        }
+      } else {
+        container.insertBefore(backdrop, container.firstChild);
+      }
+    }
+    // Keep paint order at equal max z-index: sidebar < PiP faces < launcher/dock/toasts
     if (sidebarIframe) mountIntoContainer(container, sidebarIframe);
     mountIntoContainer(container, pipLayer);
     mountIntoContainer(container, host);
@@ -1324,6 +1397,7 @@
     requestAnimationFrame(() => {
       topLayerSyncScheduled = false;
       syncTopLayerHosts();
+      updateLayoutCss();
     });
   }
 
@@ -1356,6 +1430,7 @@
     attributeFilter: ["open"],
   });
   syncTopLayerHosts();
+  updateLayoutCss();
 
   let windowFsResizeTimer = null;
   window.addEventListener("resize", () => {
@@ -1439,7 +1514,7 @@
         uiMode,
         cinemaActive,
         isFullscreen: Boolean(document.fullscreenElement),
-        overlayVersion: "1.1.0",
+        overlayVersion: "1.2.0",
       });
     } else if (msg.type === "UI_MINIMIZE") {
       minimizeSidebar();

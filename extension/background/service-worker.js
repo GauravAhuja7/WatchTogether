@@ -24,14 +24,39 @@ function openNativeSidePanelForTab(tab) {
   chrome.sidePanel.open({ tabId: tab.id }).catch(() => {});
 }
 
-// Clicking the extension toolbar icon toggles the sleek in-page overlay sidebar
-// (falls back to tab-scoped native Chrome sidePanel on chrome:// or restricted pages)
-chrome.action.onClicked.addListener(async (tab) => {
+async function toggleOrInjectSidebar(tab, openOnly = false) {
   if (!tab?.id) return;
-  const res = await safeTabSend(tab.id, { type: "WWM_TOGGLE_SIDEBAR" }, { frameId: 0 });
-  if (!res?.ok) {
-    openNativeSidePanelForTab(tab);
+  const msgType = openOnly ? "WWM_OPEN_SIDEBAR" : "WWM_TOGGLE_SIDEBAR";
+  const res = await safeTabSend(tab.id, { type: msgType }, { frameId: 0 });
+  if (res?.ok) return;
+
+  // On http/https pages (e.g. tabs already open before extension reload, or Arc Browser),
+  // dynamically inject the latest hooks & overlay sidebar rather than relying on chrome.sidePanel.
+  const url = String(tab.url || "");
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        files: ["content/video-hook.js"],
+      });
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id, frameIds: [0] },
+        files: ["content/launcher.js"],
+      });
+      const retry = await safeTabSend(tab.id, { type: "WWM_OPEN_SIDEBAR" }, { frameId: 0 });
+      if (retry?.ok) return;
+    } catch {
+      // Restricted host/page; fall back to native sidePanel below
+    }
   }
+
+  openNativeSidePanelForTab(tab);
+}
+
+// Clicking the extension toolbar icon toggles the sleek in-page overlay sidebar
+// (auto-injects on open/stale tabs, falls back to tab-scoped native sidePanel on chrome:// pages)
+chrome.action.onClicked.addListener(async (tab) => {
+  await toggleOrInjectSidebar(tab, false);
 });
 
 const LIVE_SIGNALING_URL = "https://watchtogether-signaling.watchtogether-signaling-worker.workers.dev";
@@ -90,10 +115,7 @@ chrome.commands.onCommand.addListener(async (command) => {
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (command === "open-side-panel" && tab?.id !== undefined) {
-      const res = await safeTabSend(tab.id, { type: "WWM_TOGGLE_SIDEBAR" }, { frameId: 0 });
-      if (!res?.ok) {
-        openNativeSidePanelForTab(tab);
-      }
+      await toggleOrInjectSidebar(tab, false);
       return;
     }
     if (command === "force-sync") {
@@ -216,14 +238,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") return false;
 
   if (message.type === "OPEN_SIDE_PANEL") {
-    const tabId = sender.tab?.id;
-    if (tabId !== undefined) {
-      safeTabSend(tabId, { type: "WWM_OPEN_SIDEBAR" }, { frameId: 0 }).then((res) => {
-        if (!res?.ok && sender.tab) {
-          openNativeSidePanelForTab(sender.tab);
-        }
-        sendResponse({ ok: true });
-      });
+    const tab = sender.tab;
+    if (tab?.id !== undefined) {
+      toggleOrInjectSidebar(tab, true).then(() => sendResponse({ ok: true }));
       return true;
     }
     sendResponse({ ok: false });
