@@ -639,8 +639,6 @@ async function leaveRoom() {
   peerClient.disconnect();
   audioDucking.detachLocal();
   audioDucking.detachRemote();
-  await sendToVideo({ action: "reset_ducking" });
-  await sendToVideo({ action: "set_rate", rate: 1.0 });
 
   inRoom = false;
   remoteState.peerId = null;
@@ -649,15 +647,23 @@ async function leaveRoom() {
   els.localVideo.srcObject = null;
   els.mediaPermissionBanner.classList.add("hidden");
   els.incomingLinkCard.classList.add("hidden");
-  await chrome.runtime
-    .sendMessage({ type: "SP_SET_ROOM_STATE", windowId: myWindowId, tabId: myTabId, inRoom: false })
-    .catch(() => {});
-
   postToHost("UI_ROOM_STATE", { inRoom: false });
+
   els.viewRoom.classList.add("hidden");
   els.viewLobby.classList.remove("hidden");
   els.driftPill.textContent = "Idle";
   els.driftPill.className = "drift-pill";
+
+  await Promise.allSettled([
+    sendToVideo({ action: "reset_ducking" }),
+    sendToVideo({ action: "set_rate", rate: 1.0 }),
+    chrome.runtime.sendMessage({
+      type: "SP_SET_ROOM_STATE",
+      windowId: myWindowId,
+      tabId: myTabId,
+      inRoom: false,
+    }),
+  ]);
 }
 
 function handleConnectionStatus(status) {

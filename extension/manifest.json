@@ -44,6 +44,8 @@
         "sidepanel/pip-window.js",
         "sidepanel/pip-card.html",
         "sidepanel/pip-card.js",
+        "sidepanel/controls.html",
+        "sidepanel/controls.js",
         "sidepanel/permissions.html",
         "sidepanel/permissions.js",
         "shared/config.js"

@@ -15,6 +15,10 @@
     "wwm-ext-root",
     "wwm-pip-host",
     "wwm-sidebar-frame",
+    "wwm-pill-frame",
+    "wwm-dock-frame",
+    "wwm-emoji-frame",
+    "wwm-cinema-frame",
     "wwm-cinema-backdrop",
     "wwm-page-layout-style",
   ]) {
@@ -26,6 +30,14 @@
   const SIDEBAR_WIDTH = 344;
 
   let sidebarIframe = null;
+  const controlFrames = {
+    pill: null,
+    dock: null,
+    emoji: null,
+    cinema: null,
+  };
+  let pillTopPx = null;
+  let emojiBarDismissed = false;
   let uiMode = "closed"; // 'closed' | 'open' | 'minimized'
   let inRoomActive = false;
   let cinemaActive = false;
@@ -56,6 +68,7 @@
   style.textContent = `
     :host { all: initial; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     .hidden { display: none !important; }
+    button svg { pointer-events: none; }
 
     /* Idle edge launcher pill — crisp coral-crimson badge visible on both dark players & light pages */
     .pill {
@@ -258,7 +271,7 @@
       backdrop-filter: blur(10px);
       font-size: 12px;
       font-weight: 600;
-      opacity: 0.2;
+      opacity: 0.78;
       transition: opacity 0.2s ease;
       cursor: pointer;
     }
@@ -426,105 +439,65 @@
     "all: initial; position: fixed; inset: 0; margin: 0 !important; padding: 0 !important; pointer-events: none; z-index: 2147483647;";
   (document.documentElement || document.body).appendChild(pipLayer);
 
-  // Idle pill
-  const pill = document.createElement("button");
-  pill.type = "button";
-  pill.className = isInvitePage ? "pill hidden" : "pill";
-  pill.title = "Open WatchTogether (Alt+Shift+W)";
-  const pillIcon = document.createElement("span");
-  pillIcon.className = "pill-icon";
-  pillIcon.innerHTML =
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" fill="currentColor"/><polygon points="10.2,8.4 15.6,11.6 10.2,14.8" fill="#e11d48"/></svg>';
-  const label = document.createElement("span");
-  label.className = "label";
-  label.textContent = "WatchTogether";
-  pill.append(pillIcon, label);
-
-  // Minimized vertical dock
-  const miniDock = document.createElement("div");
-  miniDock.className = "mini-dock hidden";
-  const dockBrand = document.createElement("div");
-  dockBrand.className = "dock-brand";
-  dockBrand.textContent = "▶";
-  function mkDockBtn(title, svgPath, extraCls = "") {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = `dock-btn ${extraCls}`;
-    b.title = title;
-    b.innerHTML = svgPath;
-    return b;
+  function ensureControlFrame(view) {
+    const existing = controlFrames[view];
+    if (existing && document.contains(existing)) return existing;
+    const url = safeExtUrl(`sidepanel/controls.html?view=${view}`);
+    if (!url) return null;
+    const frame = document.createElement("iframe");
+    frame.id = `wwm-${view}-frame`;
+    frame.setAttribute("allowtransparency", "true");
+    frame.src = url;
+    frame.style.cssText =
+      "all: initial; position: fixed; top: 0; right: -24px; width: 1px; height: 1px; border: 0; opacity: 0; pointer-events: none; z-index: -1; background: transparent; color-scheme: dark;";
+    getTopLayerContainer().appendChild(frame);
+    controlFrames[view] = frame;
+    return frame;
   }
-  const dockExpand = mkDockBtn(
-    "Show WatchTogether sidebar",
-    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>'
-  );
-  const dockCopy = mkDockBtn(
-    "Copy invite link",
-    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>'
-  );
-  const dockSync = mkDockBtn(
-    "Sync Now",
-    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/><path d="M8 16H3v5"/></svg>'
-  );
-  const dockChat = mkDockBtn(
-    "Open Chat",
-    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>'
-  );
-  const dockLeave = mkDockBtn(
-    "Leave Watch Party",
-    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>',
-    "danger"
-  );
-  miniDock.append(dockBrand, dockExpand, dockCopy, dockSync, dockChat, dockLeave);
 
-  dockExpand.addEventListener("click", () => openSidebar());
-  dockCopy.addEventListener("click", () => postCommandToSidebar("HOST_COPY_LINK"));
-  dockSync.addEventListener("click", () => postCommandToSidebar("HOST_SYNC_NOW"));
-  dockChat.addEventListener("click", () => {
-    openSidebar();
-    postCommandToSidebar("HOST_OPEN_CHAT");
-  });
-  dockLeave.addEventListener("click", () => postCommandToSidebar("HOST_LEAVE_ROOM"));
-
-  // Minimized bottom-right floating emoji bar
-  const miniEmojiBar = document.createElement("div");
-  miniEmojiBar.className = "mini-emoji-bar hidden";
-  let emojiBarDismissed = false;
-  for (const em of ["😂", "❤️", "😱", "🔥", "👏", "😭"]) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "mini-emoji-btn";
-    b.textContent = em;
-    b.addEventListener("click", () => {
-      spawnEmoji(em);
-      postCommandToSidebar("HOST_SEND_EMOJI", { emoji: em });
-    });
-    miniEmojiBar.appendChild(b);
-  }
-  const emojiClose = document.createElement("button");
-  emojiClose.type = "button";
-  emojiClose.className = "mini-emoji-btn";
-  emojiClose.textContent = "×";
-  emojiClose.title = "Hide reaction bar";
-  emojiClose.addEventListener("click", () => {
-    emojiBarDismissed = true;
-    miniEmojiBar.classList.add("hidden");
-  });
-  miniEmojiBar.appendChild(emojiClose);
-
-  const cinemaBar = document.createElement("button");
-  cinemaBar.type = "button";
-  cinemaBar.className = "cinema-bar hidden";
-  cinemaBar.textContent = "Exit Cinema Mode (Esc)";
-  cinemaBar.addEventListener("click", () => {
-    if (windowFullscreenActive || document.fullscreenElement) {
-      exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+  function applyControlFrameGeometry(frame, visible, visibleCss) {
+    if (!frame) return;
+    const key = visible ? `1:${visibleCss}` : "0";
+    if (frame.dataset.wwmGeom === key) return;
+    frame.dataset.wwmGeom = key;
+    if (visible) {
+      frame.style.cssText = `all: initial; position: fixed; border: 0; margin: 0 !important; padding: 0 !important; background: transparent !important; color-scheme: dark; z-index: 2147483647; opacity: 1; pointer-events: auto; ${visibleCss}`;
     } else {
-      exitCinemaMode();
+      frame.style.cssText =
+        "all: initial; position: fixed; top: 0; right: -24px; width: 1px; height: 1px; border: 0; opacity: 0; pointer-events: none; z-index: -1; background: transparent;";
     }
-  });
+  }
 
-  shadow.append(style, emojiLayer, toastStack, chatToastStack, cinemaBar, miniDock, miniEmojiBar, pill);
+  function postToCinemaBar(labelText) {
+    controlFrames.cinema?.contentWindow?.postMessage(
+      { channel: UI_CHANNEL, type: "HOST_CINEMA_LABEL", label: labelText },
+      "*"
+    );
+  }
+
+  function isControlSource(sourceWin) {
+    if (!sourceWin) return false;
+    return Object.values(controlFrames).some((f) => f?.contentWindow === sourceWin);
+  }
+
+  function isolateOverlayEvents(eventRoot) {
+    for (const evt of [
+      "pointerdown",
+      "mousedown",
+      "pointerup",
+      "mouseup",
+      "click",
+      "touchstart",
+      "touchend",
+      "auxclick",
+      "dblclick",
+    ]) {
+      eventRoot.addEventListener(evt, (e) => e.stopPropagation(), false);
+    }
+  }
+  isolateOverlayEvents(shadow);
+
+  shadow.append(style, emojiLayer, toastStack, chatToastStack);
   (document.documentElement || document.body).appendChild(host);
 
   function isContextValid() {
@@ -580,18 +553,45 @@
 
   function syncControlsVisibility() {
     if (isInvitePage) {
-      pill.classList.add("hidden");
-      miniDock.classList.add("hidden");
-      miniEmojiBar.classList.add("hidden");
+      applyControlFrameGeometry(controlFrames.pill, false);
+      applyControlFrameGeometry(controlFrames.dock, false);
+      applyControlFrameGeometry(controlFrames.emoji, false);
+      applyControlFrameGeometry(controlFrames.cinema, false);
       return;
     }
     const isMiniInRoom = uiMode === "minimized" && inRoomActive;
-    miniDock.classList.toggle("hidden", !isMiniInRoom);
-    miniEmojiBar.classList.toggle("hidden", !isMiniInRoom || emojiBarDismissed);
-    pill.classList.toggle(
-      "hidden",
-      uiMode === "open" || isMiniInRoom || !showLauncherPref
+    const showPill = uiMode !== "open" && !isMiniInRoom && showLauncherPref;
+    const showEmoji = isMiniInRoom && !emojiBarDismissed;
+
+    const pillF = showPill ? ensureControlFrame("pill") : controlFrames.pill;
+    const topCss = pillTopPx != null ? `${pillTopPx}px` : "50%";
+    applyControlFrameGeometry(
+      pillF,
+      showPill,
+      `right: 0; top: ${topCss}; transform: translateY(-50%); width: 46px; height: 36px; border-radius: 14px 0 0 14px;`
     );
+
+    const dockF = isMiniInRoom ? ensureControlFrame("dock") : controlFrames.dock;
+    applyControlFrameGeometry(
+      dockF,
+      isMiniInRoom,
+      "right: 12px; top: 108px; width: 40px; height: 214px; border-radius: 12px;"
+    );
+
+    const emojiF = showEmoji ? ensureControlFrame("emoji") : controlFrames.emoji;
+    applyControlFrameGeometry(
+      emojiF,
+      showEmoji,
+      "right: 16px; bottom: 72px; width: 244px; height: 40px; border-radius: 999px;"
+    );
+
+    const cinemaF = cinemaActive ? ensureControlFrame("cinema") : controlFrames.cinema;
+    applyControlFrameGeometry(
+      cinemaF,
+      cinemaActive,
+      "top: 12px; left: 50%; transform: translateX(-50%); width: 204px; height: 32px; border-radius: 999px;"
+    );
+
     if (uiMode === "open") {
       chatToastStack.style.right = `${SIDEBAR_WIDTH + 16}px`;
     } else if (isMiniInRoom) {
@@ -617,7 +617,7 @@
   window.addEventListener("message", (event) => {
     if (event.data?.channel === "WWM_PLAYER_FRAME" && event.data?.hasVideo) {
       for (const frame of document.querySelectorAll("iframe")) {
-        if (frame.id === "wwm-sidebar-frame" || frame.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+        if ((frame.id && frame.id.startsWith("wwm-")) || frame.closest("#wwm-pip-host, #wwm-ext-root")) continue;
         if (containsSourceWindow(frame.contentWindow, event.source)) {
           knownVideoIframes.set(frame, {
             score: Number(event.data.score) || 0,
@@ -881,7 +881,7 @@
     if (res?.ok) {
       windowFullscreenActive = true;
       enteredWindowFsAt = performance.now();
-      cinemaBar.textContent = "Exit Fullscreen (Esc)";
+      postToCinemaBar("Exit Fullscreen (Esc)");
       emitHostModeState();
       return true;
     }
@@ -913,12 +913,7 @@
     try {
       if (!isAnyFullscreen()) {
         if (uiMode === "open") minimizeSidebar();
-        const enteredCinemaHere = !cinemaActive;
-        if (!cinemaActive) {
-          enterCinemaMode({ forFullscreen: true });
-        } else {
-          cinemaForFullscreen = false;
-        }
+        const enteredCinemaHere = !cinemaActive && enterCinemaMode({ forFullscreen: true });
         cinemaForFullscreen = enteredCinemaHere;
 
         let domFsOk = false;
@@ -1010,7 +1005,7 @@
   function findBestPlayerTarget() {
     // Ask embedded frames for a fresh video beacon in case user hasn't started playback yet
     for (const f of document.querySelectorAll("iframe")) {
-      if (f.id === "wwm-sidebar-frame" || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+      if ((f.id && f.id.startsWith("wwm-")) || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
       try {
         f.contentWindow?.postMessage({ channel: "WWM_DISCOVER_PLAYER_FRAME" }, "*");
       } catch {
@@ -1039,7 +1034,7 @@
     let bestIframeScore = 0;
     const now = Date.now();
     for (const f of document.querySelectorAll("iframe")) {
-      if (f.id === "wwm-sidebar-frame" || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
+      if ((f.id && f.id.startsWith("wwm-")) || f.closest("#wwm-pip-host, #wwm-ext-root")) continue;
       if (!isElVisibleForPlayer(f) || looksLikeNonPlayerIframe(f)) continue;
       const r = f.getBoundingClientRect();
       if (r.width < 220 || r.height < 130) continue;
@@ -1081,11 +1076,10 @@
   }
 
   function hideNonPlayerSiblings(target) {
-    const keepIds = new Set(["wwm-cinema-backdrop", "wwm-ext-root", "wwm-pip-host", "wwm-sidebar-frame"]);
     const containers = [document.body, ...cinemaAncestors].filter(Boolean);
     for (const parent of containers) {
       for (const child of parent.children) {
-        if (keepIds.has(child.id)) continue;
+        if (child.id && child.id.startsWith("wwm-")) continue;
         if (target && (child === target || child.contains(target))) continue;
         if (child.tagName === "STYLE" || child.tagName === "SCRIPT" || child.tagName === "LINK") continue;
         child.setAttribute("data-wwm-cinema-hidden", "1");
@@ -1095,7 +1089,21 @@
   }
 
   function enterCinemaMode({ targetOverride = null, forFullscreen = false } = {}) {
-    if (cinemaActive && !targetOverride) return;
+    if (cinemaActive && !targetOverride) return true;
+    const ytTheaterBtn = document.querySelector(".ytp-size-button");
+    const ytPlayer = document.querySelector("#movie_player");
+    if (ytPlayer && ytTheaterBtn && !document.querySelector("ytd-watch-flexy[theater]")) {
+      try { ytTheaterBtn.click(); } catch {}
+    }
+
+    const target = targetOverride || findBestPlayerTarget();
+    if (!target || target === document.body || target === document.documentElement) {
+      if (!forFullscreen) {
+        showToast("Start the video player first to use Cinema Mode");
+      }
+      return false;
+    }
+
     if (cinemaActive) clearCinemaMarks();
     cinemaActive = true;
     cinemaForFullscreen = Boolean(forFullscreen);
@@ -1111,32 +1119,22 @@
       topContainer.insertBefore(backdrop, topContainer.firstChild);
     }
 
-    const ytTheaterBtn = document.querySelector(".ytp-size-button");
-    const ytPlayer = document.querySelector("#movie_player");
-    if (ytPlayer && ytTheaterBtn && !document.querySelector("ytd-watch-flexy[theater]")) {
-      try { ytTheaterBtn.click(); } catch {}
+    cinemaTargetEl = target;
+    target.setAttribute("data-wwm-cinema-target", "1");
+    let cur = target.parentElement;
+    while (cur && cur !== document.documentElement) {
+      cur.setAttribute("data-wwm-cinema-ancestor", "1");
+      cinemaAncestors.push(cur);
+      cur = cur.parentElement;
     }
+    hideNonPlayerSiblings(target);
 
-    const target = targetOverride || findBestPlayerTarget();
-    if (target && target !== document.body && target !== document.documentElement) {
-      cinemaTargetEl = target;
-      target.setAttribute("data-wwm-cinema-target", "1");
-      let cur = target.parentElement;
-      while (cur && cur !== document.documentElement) {
-        cur.setAttribute("data-wwm-cinema-ancestor", "1");
-        cinemaAncestors.push(cur);
-        cur = cur.parentElement;
-      }
-      hideNonPlayerSiblings(target);
-    }
-
-    cinemaBar.textContent = windowFullscreenActive
-      ? "Exit Fullscreen (Esc)"
-      : "Exit Cinema Mode (Esc)";
-    cinemaBar.classList.remove("hidden");
+    syncControlsVisibility();
+    postToCinemaBar(windowFullscreenActive ? "Exit Fullscreen (Esc)" : "Exit Cinema Mode (Esc)");
     syncTopLayerHosts();
     updateLayoutCss();
     emitHostModeState();
+    return true;
   }
 
   function exitCinemaMode() {
@@ -1145,8 +1143,7 @@
     cinemaForFullscreen = false;
     document.getElementById("wwm-cinema-backdrop")?.remove();
     clearCinemaMarks();
-    cinemaBar.textContent = "Exit Cinema Mode (Esc)";
-    cinemaBar.classList.add("hidden");
+    syncControlsVisibility();
     updateLayoutCss();
     emitHostModeState();
   }
@@ -1308,6 +1305,7 @@
       iframe.style.pointerEvents = "auto";
     });
 
+    isolateOverlayEvents(cardShadow);
     cardShadow.append(cardStyle, slot, dragOverlay, closeBtn, resizeHandle);
     pipLayer.appendChild(wrap);
     pipCards.set(who, { wrap, iframe });
@@ -1384,10 +1382,13 @@
         container.insertBefore(backdrop, container.firstChild);
       }
     }
-    // Keep paint order at equal max z-index: sidebar < PiP faces < launcher/dock/toasts
+    // Keep paint order at equal max z-index: sidebar < PiP faces < host/toasts < control iframes
     if (sidebarIframe) mountIntoContainer(container, sidebarIframe);
     mountIntoContainer(container, pipLayer);
     mountIntoContainer(container, host);
+    for (const key of ["cinema", "emoji", "dock", "pill"]) {
+      if (controlFrames[key]) mountIntoContainer(container, controlFrames[key]);
+    }
   }
 
   let topLayerSyncScheduled = false;
@@ -1408,6 +1409,15 @@
         return;
       }
       if (m.type === "childList") {
+        const container = getTopLayerContainer();
+        if (m.target === container) {
+          for (const n of m.addedNodes) {
+            if (n.nodeType === 1 && !(n.id && n.id.startsWith("wwm-"))) {
+              scheduleTopLayerSync();
+              return;
+            }
+          }
+        }
         for (const n of m.addedNodes) {
           if (n.nodeType === 1 && (n.tagName === "DIALOG" || n.querySelector?.("dialog"))) {
             scheduleTopLayerSync();
@@ -1415,7 +1425,16 @@
           }
         }
         for (const n of m.removedNodes) {
-          if (n === host || n === pipLayer || n === sidebarIframe || (n.nodeType === 1 && n.contains?.(host))) {
+          if (
+            n === host ||
+            n === pipLayer ||
+            n === sidebarIframe ||
+            n === controlFrames.pill ||
+            n === controlFrames.dock ||
+            n === controlFrames.emoji ||
+            n === controlFrames.cinema ||
+            (n.nodeType === 1 && n.contains?.(host))
+          ) {
             scheduleTopLayerSync();
             return;
           }
@@ -1429,7 +1448,6 @@
     attributes: true,
     attributeFilter: ["open"],
   });
-  syncTopLayerHosts();
   updateLayoutCss();
 
   let windowFsResizeTimer = null;
@@ -1507,13 +1525,47 @@
       return;
     }
 
+    // Handle isolated extension control iframe actions (immune to host-page capture hijackers)
+    if (isControlSource(event.source)) {
+      if (msg.type === "CTRL_READY" && msg.view === "cinema") {
+        postToCinemaBar(windowFullscreenActive ? "Exit Fullscreen (Esc)" : "Exit Cinema Mode (Esc)");
+      } else if (msg.type === "UI_OPEN_SIDEBAR") {
+        openSidebar();
+      } else if (msg.type === "UI_DRAG_PILL") {
+        const base =
+          pillTopPx != null
+            ? pillTopPx
+            : (controlFrames.pill?.getBoundingClientRect().top || window.innerHeight / 2 - 18) + 18;
+        pillTopPx = Math.max(48, Math.min(window.innerHeight - 48, base + (Number(msg.dy) || 0)));
+        if (controlFrames.pill) controlFrames.pill.style.top = `${pillTopPx}px`;
+      } else if (msg.type === "UI_DOCK_CMD" && msg.cmd) {
+        postCommandToSidebar(msg.cmd);
+      } else if (msg.type === "UI_DOCK_OPEN_CHAT") {
+        openSidebar();
+        postCommandToSidebar("HOST_OPEN_CHAT");
+      } else if (msg.type === "UI_SEND_EMOJI" && msg.emoji) {
+        spawnEmoji(msg.emoji);
+        postCommandToSidebar("HOST_SEND_EMOJI", { emoji: msg.emoji });
+      } else if (msg.type === "UI_HIDE_EMOJI") {
+        emojiBarDismissed = true;
+        syncControlsVisibility();
+      } else if (msg.type === "UI_EXIT_CINEMA") {
+        if (windowFullscreenActive || document.fullscreenElement) {
+          exitAllFullscreenAndCinema({ onlyIfCinemaFromFullscreen: false });
+        } else {
+          exitCinemaMode();
+        }
+      }
+      return;
+    }
+
     if (!sidebarIframe || event.source !== sidebarIframe.contentWindow) return;
 
     if (msg.type === "UI_READY") {
       postCommandToSidebar("HOST_MODE_STATE", {
         uiMode,
         cinemaActive,
-        isFullscreen: Boolean(document.fullscreenElement),
+        isFullscreen: isAnyFullscreen(),
         overlayVersion: "1.2.0",
       });
     } else if (msg.type === "UI_MINIMIZE") {
@@ -1548,42 +1600,8 @@
     }
   });
 
-  // Vertical dragging on idle launcher pill
-  let dragging = false;
-  let moved = false;
-  let startY = 0;
-  let startTop = 0;
-
-  pill.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    moved = false;
-    startY = e.clientY;
-    startTop = pill.getBoundingClientRect().top + pill.getBoundingClientRect().height / 2;
-    pill.setPointerCapture(e.pointerId);
-  });
-
-  pill.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const dy = e.clientY - startY;
-    if (Math.abs(dy) > 4) moved = true;
-    if (moved) {
-      const clamped = Math.max(48, Math.min(window.innerHeight - 48, startTop + dy));
-      pill.style.top = `${clamped}px`;
-    }
-  });
-
-  pill.addEventListener("pointerup", () => {
-    dragging = false;
-  });
-
-  pill.addEventListener("click", (e) => {
-    if (moved) {
-      e.preventDefault();
-      moved = false;
-      return;
-    }
-    openSidebar();
-  });
+  syncControlsVisibility();
+  syncTopLayerHosts();
 
   function spawnEmoji(emoji) {
     const node = document.createElement("span");
